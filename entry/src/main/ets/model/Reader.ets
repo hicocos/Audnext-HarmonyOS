@@ -21,7 +21,7 @@ import { Book, Profile, Site, ownerKey, Point, Bookmark } from '../core/Models';
 import { ApiError, CaptchaProof, Client, explain, originOf, PublicSite, safeId } from '../core/Site';
 import { Player, NowPlaying, emptyPlayer, QueueItem } from '../core/Player';
 import { PlaybackApi } from '../core/Playback';
-import { Journal, SyncEngine } from '../core/Sync';
+import { Journal, PendingFinish, SyncEngine } from '../core/Sync';
 import { Store } from '../core/Store';
 import { Database, NativeServices } from '../platform/Database';
 import { HarmonyTransport, SystemVault, randomId, digest } from '../platform/Network';
@@ -105,6 +105,7 @@ export class Reader {
   @Trace foregroundId: number = 0;
   @Trace syncBusy: boolean = false;
   @Trace pending: number = 0;
+  @Trace finishes: PendingFinish[] = [];
   @Trace pendingSkips: number = 0;
   skips?: SkipStore;
   @Trace seconds: number = 0;
@@ -693,8 +694,11 @@ export class Reader {
     player.onMessage = (text: string) => {
       if (client === this.client) this.message(text);
     };
-    player.onFinished = (book: Book) => {
-      if (client === this.client) this.run(() => this.complete(book, true));
+    player.onFinished = (book: Book, branch: string, end: Point) => {
+      if (client === this.client) journal.finished(book, branch, end);
+    };
+    sync.onCompleted = () => {
+      if (client === this.client) this.run(() => books.refreshHome());
     };
     this.applyPlayback();
     this.waiting = downloads.waiting();
@@ -702,6 +706,7 @@ export class Reader {
     downloads.restore();
     const initial = journal.working();
     this.pending = journal.pending(initial);
+    this.finishes = journal.finishes();
     books.updateQueue(initial);
     let revision = journal.revision;
     let status = sync.message;
@@ -713,6 +718,7 @@ export class Reader {
       status = sync.message;
       const rows = journal.working();
       this.pending = journal.pending(rows);
+      this.finishes = journal.finishes();
       books.updateQueue(rows);
       if (this.visible && this.tab === 0) books.refreshToday();
       this.syncSignal++;
@@ -926,6 +932,7 @@ export class Reader {
       this.loginName = '';
       this.loginError = '';
       this.pending = 0;
+      this.finishes = [];
       this.syncBusy = false;
       this.resetNavigation();
       if (!keepActive) {
@@ -1335,26 +1342,11 @@ export class Reader {
   }
 
   async complete(book: Book, finished: boolean): Promise<void> {
-    const api = this.client;
-    if (!api) return;
-    const path = 'items/' + safeId(book.item_id) + '/completion';
-    const state = await api.get<Completion>(path);
-    if (state.completed !== finished) {
-      const body: CompleteBody = { expected_revision: state.revision, completed: finished };
-      await api.json<Completion>('PUT', path, JSON.stringify(body), randomId());
-    }
-    if (this.client === api) await this.books?.refreshHome();
+    const sync = this.sync;
+    if (!sync) return;
+    await sync.complete(book.item_id, finished, randomId());
+    if (this.sync === sync) await this.books?.refreshHome();
   }
-}
-
-interface CompleteBody {
-  completed: boolean;
-  expected_revision: number;
-}
-
-interface Completion {
-  completed: boolean;
-  revision: number;
 }
 
 export const r: Reader = new Reader();

@@ -1,7 +1,7 @@
 import { Book, Point } from '../core/Models';
 import { ApiError, explain, safeId } from '../core/Site';
 import { allPages } from '../core/Library';
-import { Branch, Conflict, Receipt } from '../core/Sync';
+import { Branch, Conflict, PendingFinish, Receipt } from '../core/Sync';
 import { Note } from '../core/Notes';
 import { BookClock, clock } from '../core/Timeline';
 import { readClock, stamp } from '../core/History';
@@ -44,6 +44,11 @@ export struct SyncPage {
   @Local saving: boolean = false;
   @Local more: boolean = false;
   private ticket: number = 0;
+
+  @Computed
+  get total(): number {
+    return r.pending + r.pendingSkips + r.finishes.length + this.notes.length;
+  }
 
   aboutToAppear(): void {
     this.local();
@@ -247,7 +252,7 @@ export struct SyncPage {
         Scroll() {
           Column({ space: 8 }) {
             Column({ space: 8 }) {
-              Text(r.pending + r.pendingSkips ? (r.pending + r.pendingSkips) + ' 条记录等待同步' : '本机没有待上传事件')
+              Text(this.total ? this.total + ' 条记录等待同步' : '本机没有待上传事件')
                 .fontSize(19).fontWeight(700).fontColor(r.p.ink)
               caption({ text: this.message || '联网后自动同步。', color: this.message ? r.p.orange : r.p.muted })
               if (r.pendingSkips) { caption({ text: '片头片尾设置 · ' + r.pendingSkips + ' 本待同步', color: r.p.muted }) }
@@ -260,6 +265,24 @@ export struct SyncPage {
                 navRow({ icon: $r('app.media.ic_bookmarks'), name: '待同步书签 · ' + this.notes.length,
                   detail: '查看', tap: () => r.go('marks') })
               }.width('100%').backgroundColor(r.p.card).borderRadius(18)
+            }
+            if (r.finishes.length) {
+              section({ title: '自动听完标记' })
+              ForEach(r.finishes, (row: PendingFinish) => {
+                Column({ space: 7 }) {
+                  Text(row.title).fontColor(r.p.ink).fontSize(16).fontWeight(600)
+                  caption({ text: row.issue ?? '同步进度后核对站点位置，仍在全书末尾才会标记为已听完。',
+                    color: row.issue ? r.p.orange : r.p.muted })
+                  Row({ space: 14 }) {
+                    Button('查看专辑').fontSize(14).fontColor(r.p.primary).backgroundColor(r.p.light)
+                      .onClick(() => r.go('detail', row.item))
+                    if (row.issue) {
+                      Button('忽略此标记').fontSize(14).fontColor(r.p.muted).backgroundColor(r.p.light)
+                        .enabled(!r.syncBusy).onClick(() => r.sync?.discardFinish(row))
+                    }
+                  }
+                }.width('100%').alignItems(HorizontalAlign.Start).padding(15).borderRadius(17).backgroundColor(r.p.card)
+              }, (v: PendingFinish) => v.key + (v.issue ?? ''))
             }
             if (this.waiting.length) {
               section({ title: '待处理记录' })

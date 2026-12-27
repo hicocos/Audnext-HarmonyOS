@@ -29,9 +29,8 @@ export struct ProfilePage {
     const books = r.books;
     if (books?.conflicts) return books.conflicts + ' 个冲突';
     if (r.syncBusy) return '同步中';
-    const marks = books && books.marksSignal >= 0 ? books.notes.pending() : [];
-    if (marks.some(note => !!note.issue)) return '有待处理记录';
-    const count = r.pending + r.pendingSkips + marks.length;
+    if (books?.noteIssues || r.finishes.some(row => !!row.issue)) return '有待处理记录';
+    const count = r.pending + r.pendingSkips + r.finishes.length + (books?.pendingNotes ?? 0);
     return count ? count + ' 条待同步' : '查看状态';
   }
 

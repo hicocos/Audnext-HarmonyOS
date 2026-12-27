@@ -62,6 +62,8 @@ export class Books {
   @Trace favoritesMap: Map<string, boolean> = new Map();
   @Trace favoriteBusy: Set<string> = new Set();
   @Trace marksSignal: number = 0;
+  @Trace pendingNotes: number = 0;
+  @Trace noteIssues: boolean = false;
   @Trace trackSignal: number = 0;
   @Trace skipSignal: number = 0;
   readonly subtitles: SubtitleStore;
@@ -87,7 +89,8 @@ export class Books {
     this.subtitles = new SubtitleStore(client.owner, db);
     this.subtitleLines = this.subtitles.total();
     this.notes = new Notes(client, db, new NativeServices());
-    this.notes.onChange = () => { this.marksSignal++; };
+    this.notes.onChange = () => this.notesChanged();
+    this.notesChanged();
     this.db = db;
     this.orders = new Orders(client.owner, db);
     this.profile = profile;
@@ -97,6 +100,13 @@ export class Books {
     this.dailyGoal = db.read<number>(client.owner, 'prefs', 'daily') ?? 0;
     this.history = journal.history(48);
     this.library = db.read<string>(client.owner, 'prefs', 'library') ?? '';
+  }
+
+  private notesChanged(): void {
+    const pending = this.notes.pending();
+    this.pendingNotes = pending.length;
+    this.noteIssues = pending.some(note => !!note.issue);
+    this.marksSignal++;
   }
 
   updateProfile(profile: Profile): void {

@@ -3,7 +3,7 @@ import { Cancellation } from './Cancel';
 import { rateAllowed } from './AudioSettings';
 import { SleepRecord, sleepRecord } from './Practice';
 import { Downloads, OfflineCopy } from './Downloads';
-import { Book, Chapter, MediaResource, Playback, Progress, Session, Site } from './Models';
+import { Book, Chapter, MediaResource, Playback, Point, Progress, Session, Site } from './Models';
 import { ApiError, explain, NetworkError, safeId } from './Site';
 import { canPrefetch, Format, introTarget, MediaWindow, mediaWindow, PlaybackApi, skipTarget } from './Playback';
 import { Services } from './Store';
@@ -156,7 +156,7 @@ export class Player {
   finishTimerChapter = false;
   onChange?: (value: NowPlaying) => void;
   onMessage?: (message: string) => void;
-  onFinished?: (book: Book) => void;
+  onFinished?: (book: Book, branch: string, end: Point) => void;
   onBedtime?: (point: SleepRecord) => void;
   speedFor?: (item: string) => number;
 
@@ -1097,7 +1097,9 @@ export class Player {
         introTarget(active.clock, end, active.skip) : end;
       this.command(id, () => this.change(active, at, id, true));
     } else {
-      if (!active.limit) this.onFinished?.(active.book);
+      if (!active.limit && !this.now.localOnly) {
+        this.onFinished?.(active.book, active.session.branch_id, active.clock.point(active.clock.data.duration_ms));
+      }
       const next = this.queue[this.queueIndex + 1];
       if (next && this.wants && this.automatic) {
         this.selectQueue(this.queueIndex + 1);

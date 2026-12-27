@@ -1,6 +1,6 @@
 import { Book, Point, Progress, Session } from './Models';
 import { ApiError, Client, explain, NetworkError, parse, safeId } from './Site';
-import { BookClock, clamp } from './Timeline';
+import { BookClock, clamp, samePoint } from './Timeline';
 import { DailyBook, Heard, localDate, splitDays } from './History';
 import { Cancellation } from './Cancel';
 import { Services, Store } from './Store';
@@ -82,6 +82,22 @@ export interface Branch {
   pending?: string;
   needsClose?: boolean;
   closed?: boolean;
+}
+
+export interface PendingFinish {
+  item: string;
+  title: string;
+  end: Point;
+  branch: string;
+  key: string;
+  revision?: number;
+  issue?: string;
+}
+
+interface Completion {
+  item_id: string;
+  completed: boolean;
+  revision: number;
 }
 
 export interface Resume {
@@ -228,6 +244,34 @@ export class Journal {
     return this.db.read<Resume>(this.owner, 'recent', item);
   }
 
+  finishes(): PendingFinish[] {
+    return this.db.list<PendingFinish>(this.owner, 'finishes');
+  }
+
+  finish(item: string): PendingFinish | undefined {
+    return this.db.read<PendingFinish>(this.owner, 'finishes', item);
+  }
+
+  finished(book: Book, branch: string, end: Point): void {
+    const last = this.recent(book.item_id);
+    const row = this.branch(branch);
+    if (!last?.pending || last.branch !== branch || !samePoint(last.position, end) ||
+      !row || row.frozen || row.mode !== 'progress' || row.session.media_version_id !== end.media_version_id) return;
+    this.saveFinish({ item: book.item_id, title: book.title, branch, end, key: this.system.id(),
+      revision: book.card?.completion_revision });
+  }
+
+  saveFinish(row: PendingFinish): void {
+    this.db.write(this.owner, 'finishes', row.item, row);
+    this.revision++;
+  }
+
+  clearFinish(row: PendingFinish): void {
+    if (this.finish(row.item)?.key !== row.key) return;
+    this.db.remove(this.owner, 'finishes', row.item);
+    this.revision++;
+  }
+
   history(limit?: number, offset?: number): Resume[] {
     return this.db.ranked<Resume>(this.owner, 'recent', 0, limit, offset);
   }
@@ -265,6 +309,8 @@ export class Journal {
       }
       if (listened > 0) this.heard(now, listened, book, row.last);
       if (row.mode !== 'history_only') {
+        const finish = this.finish(book.item_id);
+        if (finish && (finish.branch !== id || !samePoint(finish.end, row.last))) this.clearFinish(finish);
         const recent: Resume = { book: compact(book), position: row.last, branch: id, pending: maySync, at: now };
         this.db.write(this.owner, 'recent', book.item_id, recent, recent.at);
       }
@@ -397,6 +443,8 @@ export class SyncEngine {
   private requested: boolean = false;
   private retryAt: number = 0;
   private stopped: boolean = false;
+  private completions: Promise<void> = Promise.resolve();
+  onCompleted?: () => void;
   lastSuccess: number = 0;
   message: string = '';
   onChange?: () => void;
@@ -522,8 +570,100 @@ export class SyncEngine {
           if (e instanceof NetworkError) return;
         }
       }
+      if (!this.stopped && this.journal.finishes().length) {
+        try {
+          await this.changeCompletion(() => this.uploadFinishes());
+        } catch (e) {
+          this.message = explain(e as Error);
+          if (e instanceof ApiError && (e.status === 429 || e.status === 503)) {
+            this.retryAt = Date.now() + clamp(e.retryAfter || 1, 1, 86400) * 1000;
+          }
+          return;
+        }
+      }
       if (!this.message) this.lastSuccess = Date.now();
     } while (this.requested && !this.stopped);
+  }
+
+  // Manual choices and automatic finishes share one lane per signed-in identity.
+  // A slow release or a lost reply must never undo a later, explicit choice.
+  private changeCompletion(action: () => Promise<void>): Promise<void> {
+    const task = this.completions.then(async () => {
+      if (!this.stopped) await action();
+    });
+    this.completions = task.catch(() => {});
+    return task;
+  }
+
+  private async completion(item: string, completed?: boolean, revision?: number, key?: string): Promise<Completion> {
+    const path = 'items/' + safeId(item) + '/completion';
+    const result = completed === undefined ? await this.client.get<Completion>(path) :
+      await this.client.json<Completion>('PUT', path, JSON.stringify({ completed, expected_revision: revision }), key);
+    if (result.item_id !== item || !Number.isSafeInteger(result.revision) || result.revision < 0 ||
+      typeof result.completed !== 'boolean' || (completed !== undefined && result.completed !== completed)) {
+      throw new Error('站点返回的听完标记不匹配');
+    }
+    return result;
+  }
+
+  complete(item: string, finished: boolean, key: string): Promise<void> {
+    return this.changeCompletion(async () => {
+      const pending = this.journal.finish(item);
+      const state = await this.completion(item);
+      if (this.stopped) return;
+      if (state.completed !== finished) await this.completion(item, finished, state.revision, key);
+      if (!this.stopped && pending) this.discardFinish(pending);
+    });
+  }
+
+  discardFinish(row: PendingFinish): void {
+    this.journal.clearFinish(row);
+    this.onChange?.();
+  }
+
+  private current(row: PendingFinish): boolean {
+    if (this.stopped || this.journal.finish(row.item)?.key !== row.key) return false;
+    const last = this.journal.recent(row.item);
+    const branch = this.journal.branch(row.branch);
+    if (!last || last.branch !== row.branch || !samePoint(last.position, row.end) || branch?.mode !== 'progress') {
+      this.journal.clearFinish(row);
+      return false;
+    }
+    return !last.pending && !this.journal.working().some(b => b.session.item_id === row.item &&
+      !!(b.conflict || b.frozen || b.unsent || b.pending));
+  }
+
+  private async uploadFinishes(): Promise<void> {
+    for (const row of this.journal.finishes()) {
+      if (row.issue || !this.current(row)) continue;
+      try {
+        const remote = await this.client.get<Progress>('items/' + safeId(row.item) + '/progress');
+        if (!this.current(row)) continue;
+        if (remote.item_id && remote.item_id !== row.item) throw new Error('站点返回的书目不匹配');
+        if (!remote.position || !samePoint(remote.position, row.end)) {
+          this.journal.clearFinish(row);
+          continue;
+        }
+        const state = await this.completion(row.item);
+        if (!this.current(row)) continue;
+        if (!state.completed) {
+          if (row.revision === undefined) {
+            row.revision = state.revision;
+            this.journal.saveFinish(row);
+          }
+          if (row.revision !== state.revision) throw new ApiError(409, 'REVISION_MISMATCH');
+          await this.completion(row.item, true, row.revision, row.key);
+          if (this.stopped) return;
+        }
+        this.journal.clearFinish(row);
+        this.onCompleted?.();
+      } catch (e) {
+        if (!(e instanceof ApiError) || e.status >= 500 || [401, 408, 429].includes(e.status)) throw e;
+        if (this.stopped || this.journal.finish(row.item)?.key !== row.key) continue;
+        row.issue = e.status === 409 ? '站点标记已更改，已保留站点的选择' : explain(e);
+        this.journal.saveFinish(row);
+      }
+    }
   }
 
   private async submitChoice(conflict: Conflict, choice: PendingChoice): Promise<void> {

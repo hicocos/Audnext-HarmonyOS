@@ -196,3 +196,46 @@ test('cancelling playback does not cancel a durable sync already in flight',{tim
   await engine.flush()
   assert.equal(journal.pending(),0)
 })
+
+test('offline whole-book completion waits for confirmed progress and keeps revision and command ID through restart', async () => {
+  const end = time.point(timeline.duration_ms)
+  const { journal, recorder, db, client, engine, requests } = setup((spec, path) => {
+    if (path === 'sync/batches') return response(receipt(spec.body))
+    if (path === 'items/book/progress') return response({ item_id: 'book', position: end, revision: 8 })
+    assert.equal(path, 'items/book/completion')
+    if (spec.method === 'GET') return response({ item_id: 'book', completed: false, revision: 3 })
+    return response({ item_id: 'book', completed: true, revision: 4 })
+  })
+  engine.online = () => false
+  recorder.start(159000, 0)
+  recorder.cut(160000, 1000, 'pause')
+  journal.finished(book, 'branch1', end)
+  const key = journal.finish('book').key
+  await engine.flush()
+  assert.equal(requests.length, 0)
+  await new SyncEngine(client, new Journal(client.owner, db, services), 40).flush()
+  assert.deepEqual(requests.map(r => r.method), ['POST','GET','GET','PUT'])
+  assert.deepEqual(JSON.parse(requests.at(-1).body), {completed:true,expected_revision:3})
+  assert.equal(requests.at(-1).headers['Idempotency-Key'], key)
+  assert.equal(journal.finishes().length, 0)
+})
+
+test('a changed remote completion or a new local listen wins over a delayed automatic finish', async () => {
+  const end = time.point(160000)
+  const { journal, recorder, engine, requests } = setup((spec, path) => {
+    if (path === 'sync/batches') return response(receipt(spec.body))
+    if (path.endsWith('/progress')) return response({ position: end })
+    return response({ item_id: 'book', completed: false, revision: 8 })
+  })
+  recorder.seek(160000, 0)
+  journal.finished({...book, card:{completion_revision:6}}, 'branch1', end)
+  await engine.flush()
+  assert.match(journal.finish('book').issue, /已更改/)
+  await engine.complete('book',false,'manual')
+  assert.equal(journal.finishes().length, 0)
+  recorder.seek(160000, 0)
+  journal.finished(book, 'branch1', end)
+  recorder.seek(0, 1)
+  assert.equal(journal.finishes().length, 0)
+  assert.equal(requests.some(r=>r.method==='PUT'),false)
+})
