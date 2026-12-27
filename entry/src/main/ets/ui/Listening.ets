@@ -1,3 +1,4 @@
+import { TransportSymbol } from './TransportSymbol';
 import { JacketLight } from '../core/Jacket';
 import { JacketWash } from './JacketWash';
 import { SoundBars } from './SoundLight';
@@ -103,12 +104,12 @@ export struct ListeningPage {
 
   private heading(): string {
     if (this.state.error) return '播放遇到问题';
-    if (this.state.message) return this.state.message;
+    if (this.state.loading) return this.state.message || '正在缓冲';
     const book = this.state.book;
     if (!book) return '播放器';
-    if (this.state.mode === 'offline') return (this.state.localOnly ? '仅本机 · ' : '离线 · ') + book.title;
-    if (this.state.chapter?.title !== book.title) return book.title;
-    return this.state.playing ? '正在收听' : '已暂停';
+    if (this.state.chapter?.title && this.state.chapter.title !== book.title) return book.title;
+    if (this.state.message === '已听完') return '已听完';
+    return this.state.playing ? '正在收听' : this.state.requested ? '正在缓冲' : '已暂停';
   }
 
   private get compact(): boolean {
@@ -204,12 +205,42 @@ export struct ListeningPage {
     return clamp((this.at(c) - c.start_ms) / (c.end_ms - c.start_ms), 0, 1);
   }
 
-  private detail(c: Chapter): string {
-    if (this.state.singleTrack) {
-      return '第 ' + (this.state.queueIndex + 1) + ' / ' + this.state.queueSize + ' 条  ·  已听 ' +
-        percent(this.at(c) - c.start_ms, c.end_ms - c.start_ms);
+  @Computed
+  get chapterMarks(): Bookmark[] {
+    const chapter = this.state.chapter;
+    if (!chapter) return [];
+    return this.marks.filter((mark: Bookmark) => mark.position.media_version_id === this.state.book?.media_version_id &&
+      mark.position.book_ms >= chapter.start_ms && mark.position.book_ms < chapter.end_ms);
+  }
+
+  @Computed
+  get near(): Bookmark | undefined {
+    const chapter = this.state.chapter;
+    if (!chapter || this.preview < 0) return undefined;
+    const at = this.at(chapter);
+    let distance = clamp((chapter.end_ms - chapter.start_ms) / 100, 1000, 6000);
+    let result: Bookmark | undefined;
+    for (const mark of this.chapterMarks) {
+      const delta = Math.abs(mark.position.book_ms - at);
+      if (delta <= distance) {
+        distance = delta;
+        result = mark;
+      }
     }
+    return result;
+  }
+
+  private selectionName(): string {
+    return r.player?.queuedItem(this.state.queueIndex)?.collection ? '书单选集' : '收藏连播';
+  }
+
+  private detail(c: Chapter): string {
+    if (this.near) return '书签 ' + clock(this.near.position.book_ms) + '  ·  ' + this.near.note.replace(/\n/g, ' ');
+    if (this.preview >= 0) return '定位到 ' + clock(this.at(c) - c.start_ms) +
+      (this.state.singleTrack ? '' : '  ·  全书 ' + percent(this.at(c), this.state.duration));
+    if (this.state.singleTrack) return this.selectionName() + ' · ' + (this.state.queueIndex + 1) + ' / ' + this.state.queueSize;
     const prefix = this.state.total <= 1 ? '' : this.state.index < 0 ? '全 ' + this.state.total + ' 章  ·  ' :
+      this.compact ? (this.state.index + 1) + '/' + this.state.total + ' 章 · ' :
       '第 ' + (this.state.index + 1) + ' / ' + this.state.total + ' 章  ·  ';
     return prefix + '已听 ' + percent(this.at(c), this.state.duration);
   }
@@ -219,19 +250,18 @@ export struct ListeningPage {
     Stack({ alignContent: Alignment.Start }) {
       Row().height(7).width('100%').backgroundColor(alpha(r.pp.primary, 0.24)).borderRadius(6)
       Row().height(7).width(this.span * this.ratio($$.c)).backgroundColor(r.pp.primary).borderRadius(6)
-      ForEach(this.marks.filter((m: Bookmark) => m.position.book_ms >= $$.c.start_ms && m.position.book_ms < $$.c.end_ms &&
-        m.position.media_version_id === this.state.book?.media_version_id), (m: Bookmark) => {
+      ForEach(this.chapterMarks, (m: Bookmark) => {
         Circle().width(5).height(5).fill(r.pp.onPrimary)
           .translate({ x: (this.span - 5) * (m.position.book_ms - $$.c.start_ms) / ($$.c.end_ms - $$.c.start_ms) })
       }, (m: Bookmark) => m.bookmark_id)
       Stack() {
-        Row().height(11).width(3).borderRadius(3).backgroundColor(r.pp.primary)
+        Row().height(11).width(3).borderRadius(3).backgroundColor(this.near ? r.pp.orange : r.pp.primary)
       }.width(28).height(21).attributeModifier(new Glass(r.pp, 16, alpha(r.pp.surface, 0.68), 5))
         .scale({ x: this.preview >= 0 ? 1.22 : 1, y: this.preview >= 0 ? 1.2 : 1 })
         .translate({ x: Math.max(0, this.span - 28) * this.ratio($$.c) })
       Slider({ min: 0, max: 10000, value: this.ratio($$.c) * 10000, step: 1, style: SliderStyle.OutSet })
         .width('100%').height(48).blockSize({ width: 28, height: 21 })
-        .opacity(0.001).accessibilityText('本章播放进度 ' + clock(this.at($$.c) - $$.c.start_ms))
+        .opacity(0.001).accessibilityText((this.state.singleTrack ? '本条音频播放进度 ' : '本章播放进度 ') + clock(this.at($$.c) - $$.c.start_ms))
         .onChange((value: number, mode: SliderChangeMode) => {
           if (mode === SliderChangeMode.End || mode === SliderChangeMode.Click) {
             const at = Math.min($$.c.end_ms - 1, $$.c.start_ms +
@@ -244,7 +274,7 @@ export struct ListeningPage {
     Row() {
       Text(clock(this.at($$.c) - $$.c.start_ms)).fontSize(13).fontColor(r.pp.muted)
       Blank()
-      Text(this.state.singleTrack ? '本条剩余 ' + clock(($$.c.end_ms - this.at($$.c)) / this.state.speed) :
+      Text(this.state.singleTrack ? '本集剩余 ' + clock(($$.c.end_ms - this.at($$.c)) / this.state.speed) :
         r.prefs.remaining ? '全书剩余 ' + clock((this.state.duration - this.at($$.c)) / this.state.speed) :
         '全书 ' + clock(this.state.duration)).fontSize(13).fontColor(r.pp.muted).maxLines(1)
         .onClick(() => r.settings(p => { p.remaining = !p.remaining; }))
@@ -253,30 +283,44 @@ export struct ListeningPage {
     }.width('100%').height(this.shortPanel ? 24 : 32)
   }
 
+  private get mainSize(): number {
+    return this.shortPanel ? 54 : this.compact || this.controlsWidth < 312 ? 62 : 74;
+  }
+
+  private skipLabel(next: boolean): string {
+    const direction = next ? '下一' : '上一';
+    if (!this.state.singleTrack) return direction + '章';
+    return direction + (this.selectionName() === '书单选集' ? '条书单音频' : '条收藏音频');
+  }
+
   @Builder
   transport() {
-    Row() {
-      action({ icon: $r('app.media.ic_skip_previous'), label: '上一章', color: r.pp.ink, tap: () => { r.player?.chapter(false); }, size: 26 })
-      action({ icon: $r('app.media.ic_fast_rewind'), label: '快退 ' + r.prefs.back + ' 秒', color: r.pp.ink, tap: () => this.jump(false), size: 26 })
-      Button({ type: ButtonType.Circle }) {
-        Stack() {
-          glyph({ icon: this.state.error || this.state.message === '已听完' ? $r('app.media.ic_replay') :
-            this.state.requested || this.state.playing ? $r('app.media.ic_pause') : $r('app.media.ic_play_arrow'),
-            color: r.pp.onPrimary, size: 34 })
-          if (this.state.loading) {
-            LoadingProgress().width('92%').height('92%').color(r.pp.onPrimary)
+    Stack() {
+      if (r.pp.clear) {
+        Row().width('100%').height(this.mainSize + 8).attributeModifier(new Glass(r.pp, 50, '', 20))
+          .hitTestBehavior(HitTestMode.None)
+      }
+      Row() {
+        action({ icon: $r('app.media.ic_skip_previous'), label: this.skipLabel(false), color: r.pp.ink, tap: () => { r.player?.chapter(false); }, size: 26 })
+        action({ icon: $r('app.media.ic_fast_rewind'), label: '快退 ' + r.prefs.back + ' 秒', color: r.pp.ink, tap: () => this.jump(false), size: 26 })
+        Button({ type: ButtonType.Circle }) {
+          Stack() {
+            TransportSymbol({ palette: r.pp, main: true, diameter: this.mainSize, pause: this.state.requested,
+              replay: !!this.state.error || this.state.message === '已听完' })
+            if (this.state.loading) {
+              LoadingProgress().width('88%').height('88%').color(r.pp.clear ? '#FFFFFF' : r.pp.onPrimary)
+            }
           }
-        }
-      }.width(this.shortPanel ? 54 : this.compact || r.width < 350 ? 62 : 74).aspectRatio(1).padding(0)
-        .backgroundColor(r.pp.primary).linearGradient({ angle: 170, colors: [['#29FFFFFF', 0], ['#00FFFFFF', 0.4],
-          ['#00FFFFFF', 0.75], ['#18FFFFFF', 1]] })
-        .shadow({ radius: 11, offsetY: 4, color: alpha(r.pp.primary, 0.3) })
-        .accessibilityText(this.state.error ? '重试' : this.state.requested || this.state.playing ? '暂停' : '播放')
-        .onClick(() => { r.player?.toggle(); })
-      action({ icon: $r('app.media.ic_fast_forward'), label: '快进 ' + r.prefs.forward + ' 秒', color: r.pp.ink, tap: () => this.jump(true), size: 26 })
-      action({ icon: $r('app.media.ic_skip_next'), label: '下一章', color: r.pp.ink, tap: () => { r.player?.chapter(true); }, size: 26 })
-    }.width('100%').justifyContent(FlexAlign.SpaceBetween).margin({ top: this.shortPanel ? 7 : this.compact ? 11 : 22,
-      bottom: this.shortPanel ? 7 : this.compact ? 12 : 25 })
+        }.width(this.mainSize).height(this.mainSize).padding(0).backgroundColor(r.pp.primary)
+          .shadow({ radius: 11, offsetY: 4, color: alpha(r.pp.primary, 0.3) })
+          .accessibilityText(this.state.error ? '重试' : this.state.message === '已听完' ? '重新收听' : this.state.requested ? '暂停' : '播放')
+          .onClick(() => { r.player?.toggle(); })
+        action({ icon: $r('app.media.ic_fast_forward'), label: '快进 ' + r.prefs.forward + ' 秒', color: r.pp.ink, tap: () => this.jump(true), size: 26 })
+        action({ icon: $r('app.media.ic_skip_next'), label: this.skipLabel(true), color: r.pp.ink, tap: () => { r.player?.chapter(true); }, size: 26 })
+      }.width('100%').justifyContent(FlexAlign.SpaceBetween)
+        .padding({ left: r.pp.clear ? this.controlsWidth > 326 ? 10 : 3 : 0, right: r.pp.clear ? this.controlsWidth > 326 ? 10 : 3 : 0 })
+    }.width('100%').margin({ top: this.shortPanel ? 2 : this.compact ? 11 : 22,
+      bottom: this.shortPanel ? 5 : this.compact ? 12 : 25 })
   }
 
   @Builder
@@ -297,7 +341,9 @@ export struct ListeningPage {
           .fontWeight(FontWeight.Bold).maxLines(2).lineHeight(29).textOverflow({ overflow: TextOverflow.Ellipsis })
           .textAlign(TextAlign.Center).onClick(() => { r.panel = 'chapters'; })
         if (!this.shortPanel || !this.embedded && !this.landscape) {
-          Text(this.detail($$.c)).fontColor(r.pp.muted).fontSize(13).lineHeight(21).margin({ top: 7 })
+          Text(this.detail($$.c)).fontColor(this.near ? r.pp.primary : r.pp.muted).fontSize(13).lineHeight(21)
+            .margin({ top: this.shortPanel ? 1 : 7 }).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+            .accessibilityDescription('切换播放来源').onClick(() => { r.panel = 'source'; })
         }
         if (this.state.timerAt || this.state.timerEnd || this.state.timerItems) {
           Text(this.state.timerAt ? '定时 · ' + clock(r.seconds * 1000) :

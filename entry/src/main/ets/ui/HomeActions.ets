@@ -53,24 +53,59 @@ function openShortcut(name: ShortcutName): void {
   else r.go(name);
 }
 
-@Builder
-export function homeActions() {
-  if (selected().length) {
-    Row() {
-      ForEach(selected(), (item: Shortcut) => {
-        Column({ space: 6 }) {
-          Stack() {
-            glyph({ icon: item.icon, color: r.p.primary, size: 24 })
-          }.width(r.p.glass ? 47 : 43).height(r.p.glass ? 47 : 43)
-            .attributeModifier(new Glass(r.p, 24, r.p.glass ? '' : r.p.selected))
-          Text(item.label).fontSize(13).fontWeight(FontWeight.Medium).fontColor(r.p.ink).lineHeight(21)
-        }.layoutWeight(1).constraintSize({ maxWidth: 116 }).padding({ top: 5, bottom: 5 }).accessibilityGroup(true)
-          .accessibilityDescription('长按编辑首页快捷方式')
-          .gesture(GestureGroup(GestureMode.Exclusive,
-            LongPressGesture({ repeat: false }).onAction(() => { r.panel = 'homeActions'; }),
-            TapGesture().onAction(() => openShortcut(item.key))))
-      }, (item: Shortcut) => item.key)
-    }.width('100%').justifyContent(FlexAlign.SpaceEvenly).padding({ top: 13, left: 9, right: 9, bottom: 4 })
+function shortcutColor(name: string): string {
+  if (!r.p.clear) return r.p.primary;
+  if (name === 'favorites') return r.p.dark ? '#FF8098' : '#C52750';
+  if (name === 'lists') return r.p.dark ? '#91B3FF' : '#3F62CC';
+  if (name === 'marks') return r.p.dark ? '#FFBC63' : '#AC5906';
+  return r.p.primary;
+}
+
+@ComponentV2
+export struct HomeActions {
+  @Local availableWidth: number = 0;
+
+  @Computed
+  get links(): Shortcut[] { return selected(); }
+
+  @Computed
+  get inline(): boolean {
+    const scale = r.prefs.font ? r.prefs.font / 100 : r.context?.config.fontSizeScale ?? 1;
+    const width = this.availableWidth || r.contentWidth - 38;
+    return r.p.clear && width / Math.max(1, this.links.length) >= 42 + 28 * scale;
+  }
+
+  build() {
+    if (this.links.length) {
+      Row({ space: this.inline ? 7 : 0 }) {
+        ForEach(this.links, (item: Shortcut) => {
+          if (this.inline) {
+            Row({ space: 5 }) {
+              glyph({ icon: item.icon, color: shortcutColor(item.key), size: 19 })
+              Text(item.label).fontSize(13).fontWeight(500).fontColor(r.p.ink).maxLines(1)
+            }.layoutWeight(1).constraintSize({ minHeight: 46 }).padding({ left: 4, right: 4, top: 5, bottom: 5 })
+              .justifyContent(FlexAlign.Center).accessibilityGroup(true)
+              .accessibilityDescription('长按编辑首页快捷方式').attributeModifier(new Glass(r.p, 25))
+              .gesture(GestureGroup(GestureMode.Exclusive,
+                LongPressGesture({ repeat: false }).onAction(() => { r.panel = 'homeActions'; }),
+                TapGesture().onAction(() => openShortcut(item.key))))
+          } else {
+            Column({ space: 6 }) {
+              Stack() {
+                glyph({ icon: item.icon, color: shortcutColor(item.key), size: 24 })
+              }.width(r.p.glass ? 47 : 43).height(r.p.glass ? 47 : 43)
+                .attributeModifier(new Glass(r.p, 24, r.p.glass ? '' : r.p.selected))
+              Text(item.label).fontSize(13).fontWeight(500).fontColor(r.p.ink).lineHeight(21).maxLines(1)
+            }.layoutWeight(1).constraintSize({ maxWidth: 116 }).padding(5).accessibilityGroup(true)
+              .accessibilityDescription('长按编辑首页快捷方式')
+              .gesture(GestureGroup(GestureMode.Exclusive,
+                LongPressGesture({ repeat: false }).onAction(() => { r.panel = 'homeActions'; }),
+                TapGesture().onAction(() => openShortcut(item.key))))
+          }
+        }, (item: Shortcut) => item.key)
+      }.width('100%').justifyContent(this.inline ? FlexAlign.Start : FlexAlign.SpaceEvenly)
+        .padding({ top: 13, bottom: 4 }).onAreaChange((_old: Area, area: Area) => { this.availableWidth = Number(area.width); })
+    }
   }
 }
 

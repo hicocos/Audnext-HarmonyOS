@@ -1,3 +1,4 @@
+import { SectionScroll } from './TabBody';
 import { ContinueCarousel } from './Harbor';
 import { volumeLabel } from '../core/Works';
 import { SoundBars } from './SoundLight';
@@ -8,7 +9,7 @@ import { clock, percent } from '../core/Timeline';
 import { Books } from '../model/Books';
 import { r } from '../model/Reader';
 import { action, alpha, caption, Glass, glyph, logo, pill } from './Theme';
-import { homeActions } from './HomeActions';
+import { HomeActions } from './HomeActions';
 import { Cover } from './Cover';
 import { active, bookPosition, BookRow, failure, hint, loading, progressLine, reach, section, strip } from './Common';
 
@@ -219,7 +220,7 @@ export struct HomePage {
         if (r.p.clear) { ContinueCarousel({ books: [this.highlight], resume: false }) }
         else { this.banner({ book: this.highlight, resume: false }) }
       }
-      if (!this.offline || r.copies.length) { homeActions() }
+      if (!this.offline || r.copies.length) { HomeActions() }
       if (this.data.dailyGoal) { this.summary() }
       if (r.copies.length && (!r.connected || this.data.error)) {
         Row({ space: 9 }) {
@@ -278,9 +279,9 @@ export struct HomePage {
     Column() {
       this.heading()
       Refresh({ refreshing: this.pulling }) {
-        Scroll() {
+        SectionScroll({ index: 0 }) {
           this.content()
-        }.width('100%').height('100%').align(Alignment.Top).scrollBar(BarState.Off)
+        }
       }.layoutWeight(1).onRefreshing(() => {
         if (r.localPaused && r.profile) {
           r.askLocal(r.profile.origin);

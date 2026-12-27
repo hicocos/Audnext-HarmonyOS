@@ -1,3 +1,4 @@
+import { TransportSymbol } from './TransportSymbol';
 import { JacketLight } from '../core/Jacket';
 import { JacketWash } from './JacketWash';
 import { DockReflection } from './SoundLight';
@@ -19,8 +20,16 @@ export struct Dock {
   @Local held: number = -1;
 
   private open(play: boolean): void {
-    if (r.lead()) r.expand(play);
+    if (r.lead() || r.audio.error) r.expand(play && !r.audio.error);
     else r.select(1);
+  }
+
+  private description(book?: Book): string {
+    if (r.audio.error) return '查看播放问题';
+    if (!book) return '去发现';
+    const action = r.audio.message === '已听完' ? '重新收听并展开播放器' : r.audio.requested ? '展开播放器' :
+      r.audio.book || r.books?.continued.length ? '继续收听并展开播放器' : '开始收听并展开播放器';
+    return action + '《' + book.title + '》';
   }
 
   @Builder
@@ -43,10 +52,13 @@ export struct Dock {
             this.light = tones;
             this.lit = $$.book?.item_id ?? '';
           } }).width(44).height(44)
-          Circle().width(44).height(44).fill('#43000000')
         }
-        glyph({ icon: r.audio.error ? $r('app.media.ic_priority_high') :
-          r.audio.playing ? $r('app.media.ic_graphic_eq') : $r('app.media.ic_play_arrow'), color: '#FFFFFF', size: 24 })
+        Circle().width(44).height(44).fill('#52000000')
+        if (r.audio.error) {
+          glyph({ icon: $r('app.media.ic_priority_high'), color: '#FFFFFF', size: 28 })
+        } else {
+          TransportSymbol({ palette: r.p, pause: r.audio.requested, replay: r.audio.message === '已听完' })
+        }
       }.width(44).height(44).borderRadius(23).backgroundColor(r.p.primary)
         .shadow({ radius: 4, offsetY: 2, color: '#49223B31' })
       if (r.audio.loading) {
@@ -57,7 +69,7 @@ export struct Dock {
           .color(r.p.primary).backgroundColor(alpha(r.p.primary, 0.09))
       }
     }.layoutWeight(1).height('100%').accessibilityGroup(true)
-      .accessibilityText($$.book ? (r.audio.playing ? '展开播放器，' : '继续收听，') + $$.book.title : '去发现')
+      .accessibilityText(this.description($$.book))
       .gesture(GestureGroup(GestureMode.Exclusive,
         PanGesture({ direction: PanDirection.Up, distance: 12 }).onActionEnd(() => this.open(false)),
         LongPressGesture({ repeat: false, duration: 460 }).onAction(() => this.open(false)),
@@ -103,7 +115,7 @@ export struct Dock {
             }
           })
           .onActionEnd(() => {
-            if (this.held >= 0) r.select(this.held);
+            if (this.held >= 0) r.select(this.held, this.held === 3 ? r.shelf : 0);
             this.held = -1;
           })
           .onActionCancel(() => { this.held = -1; }))

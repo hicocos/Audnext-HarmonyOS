@@ -1,3 +1,4 @@
+import { SectionScroll } from './TabBody';
 import { VERSION } from '../core/Release';
 import { Download, humanBytes } from '../core/Downloads';
 import { Profile } from '../core/Models';
@@ -77,52 +78,54 @@ export struct ProfilePage {
         Text('我的').fontColor(r.p.ink).fontSize(24).fontWeight(FontWeight.Bold).layoutWeight(1)
         action({ icon: $r('app.media.ic_settings'), label: '应用设置', color: r.p.ink, tap: () => r.go('settings') })
       }.width('100%').height(61).padding({ left: 19, right: 7 })
-      Scroll() {
-        Column() {
-          this.card()
-          Row().height(11)
-          section({ title: '我的收听' })
+      Column() {
+        SectionScroll({ index: 4 }) {
           Column() {
-            navRow({ icon: $r('app.media.ic_history'), name: '收听历史', tap: () => r.go('history') })
-            navRow({ icon: $r('app.media.ic_bar_chart'), name: '听书统计', tap: () => r.go('stats') })
-            navRow({ icon: $r('app.media.ic_calendar_month'), name: '收听足迹', tap: () => r.go('journal'),
-              detail: r.books?.dailyGoal ? '目标 ' + r.books.dailyGoal + ' 分钟' : '' })
-            navRow({ icon: $r('app.media.ic_bookmarks'), name: '书签汇总', tap: () => r.go('marks') })
-            navRow({ icon: $r('app.media.ic_sync'), name: '进度同步', tap: () => r.go('sync'),
-              detail: this.syncStatus })
-            if (r.showDownloads) {
-              navRow({ icon: r.mayDownload ? $r('app.media.ic_download') : $r('app.media.ic_offline_pin'),
-                name: r.mayDownload ? '离线下载' : '本机副本', detail: this.savedSize, tap: () => r.go('downloads') })
-            }
-          }.width('100%').padding({ top: 12, bottom: 12, left: 8, right: 8 }).backgroundColor(r.p.card).borderRadius(21)
-          section({ title: '账号与设备' })
-          Column() {
-            navRow({ icon: $r('app.media.ic_dns'), name: '服务器与账号', tap: () => r.go('accounts'), detail: this.profile.site.name })
-            navRow({ icon: $r('app.media.ic_network_check'), name: '连接检查', tap: () => r.go('connection') })
-            navRow({ icon: $r('app.media.ic_devices_other'), name: '设备管理', tap: () => r.go('devices'),
-              detail: '上限 ' + (this.profile.account.limits?.device_limit ?? 1) + ' 台' })
-            navRow({ icon: $r('app.media.ic_shield'), name: '账号安全', tap: () => r.go('security') })
-            navRow({ icon: $r('app.media.ic_loyalty'), name: '积分与会员', tap: () => r.go('points') })
-          }.width('100%').padding(8).backgroundColor(r.p.card).borderRadius(21)
-          section({ title: '应用' })
-          Column() {
-            navRow({ icon: $r('app.media.ic_tune'), name: '播放与外观', tap: () => r.go('settings') })
-            navRow({ icon: $r('app.media.ic_notifications'), name: '消息中心', tap: () => r.go('messages'),
-              detail: r.books?.inbox.unread ? r.books!.inbox.unread + ' 条未读' : '' })
-            navRow({ icon: $r('app.media.ic_notifications_active'), name: '通知设置', tap: () => r.notifications(),
-              detail: r.notificationsEnabled ? '已开启' : '已关闭' })
-            navRow({ icon: $r('app.media.ic_feedback'), name: '意见反馈', tap: () => r.go('feedback') })
-          }.width('100%').padding(8).backgroundColor(r.p.card).borderRadius(21)
-          section({ title: '关于' })
-          Column() {
-            navRow({ icon: $r('app.media.ic_info'), name: '关于 Audnext', tap: () => r.go('about'),
-              detail: r.release ? '新版本 ' + r.release : '版本 ' + VERSION })
-            switchRow({ title: '启动时检查更新', checked: r.prefs.updates,
-              toggle: (v: boolean) => r.settings(p => { p.updates = v; }) })
-          }.width('100%').padding(8).backgroundColor(r.p.card).borderRadius(21)
-          logoutButton()
-        }.width('100%').padding({ left: 19, right: 19, bottom: reach() })
-      }.width('100%').layoutWeight(1).align(Alignment.Top).scrollBar(BarState.Off)
+            this.card()
+            Row().height(11)
+            section({ title: '我的收听' })
+            Column() {
+              navRow({ icon: $r('app.media.ic_history'), name: '收听历史', tap: () => r.go('history') })
+              navRow({ icon: $r('app.media.ic_bar_chart'), name: '听书统计', tap: () => r.go('stats') })
+              navRow({ icon: $r('app.media.ic_calendar_month'), name: '收听足迹', tap: () => r.go('journal'),
+                detail: r.books?.dailyGoal ? '目标 ' + r.books.dailyGoal + ' 分钟' : '' })
+              navRow({ icon: $r('app.media.ic_bookmarks'), name: '书签汇总', tap: () => r.go('marks') })
+              navRow({ icon: $r('app.media.ic_sync'), name: '进度同步', tap: () => r.go('sync'),
+                detail: this.syncStatus })
+              if (r.showDownloads) {
+                navRow({ icon: r.mayDownload ? $r('app.media.ic_download') : $r('app.media.ic_offline_pin'),
+                  name: r.mayDownload ? '离线下载' : '本机副本', detail: this.savedSize, tap: () => r.go('downloads') })
+              }
+            }.width('100%').padding({ top: 12, bottom: 12, left: 8, right: 8 }).backgroundColor(r.p.card).borderRadius(21)
+            section({ title: '账号与设备' })
+            Column() {
+              navRow({ icon: $r('app.media.ic_dns'), name: '服务器与账号', tap: () => r.go('accounts'), detail: this.profile.site.name })
+              navRow({ icon: $r('app.media.ic_network_check'), name: '连接检查', tap: () => r.go('connection') })
+              navRow({ icon: $r('app.media.ic_devices_other'), name: '设备管理', tap: () => r.go('devices'),
+                detail: '上限 ' + (this.profile.account.limits?.device_limit ?? 1) + ' 台' })
+              navRow({ icon: $r('app.media.ic_shield'), name: '账号安全', tap: () => r.go('security') })
+              navRow({ icon: $r('app.media.ic_loyalty'), name: '积分与会员', tap: () => r.go('points') })
+            }.width('100%').padding(8).backgroundColor(r.p.card).borderRadius(21)
+            section({ title: '应用' })
+            Column() {
+              navRow({ icon: $r('app.media.ic_tune'), name: '播放与外观', tap: () => r.go('settings') })
+              navRow({ icon: $r('app.media.ic_notifications'), name: '消息中心', tap: () => r.go('messages'),
+                detail: r.books?.inbox.unread ? r.books!.inbox.unread + ' 条未读' : '' })
+              navRow({ icon: $r('app.media.ic_notifications_active'), name: '通知设置', tap: () => r.notifications(),
+                detail: r.notificationsEnabled ? '已开启' : '已关闭' })
+              navRow({ icon: $r('app.media.ic_feedback'), name: '意见反馈', tap: () => r.go('feedback') })
+            }.width('100%').padding(8).backgroundColor(r.p.card).borderRadius(21)
+            section({ title: '关于' })
+            Column() {
+              navRow({ icon: $r('app.media.ic_info'), name: '关于 Audnext', tap: () => r.go('about'),
+                detail: r.release ? '新版本 ' + r.release : '版本 ' + VERSION })
+              switchRow({ title: '启动时检查更新', checked: r.prefs.updates,
+                toggle: (v: boolean) => r.settings(p => { p.updates = v; }) })
+            }.width('100%').padding(8).backgroundColor(r.p.card).borderRadius(21)
+            logoutButton()
+          }.width('100%').padding({ left: 19, right: 19, bottom: reach() })
+        }
+      }.width('100%').layoutWeight(1)
     }.width('100%').height('100%')
   }
 }

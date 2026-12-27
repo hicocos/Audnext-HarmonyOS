@@ -115,7 +115,23 @@ export struct ShelfPage {
   private scroller = new Scroller();
 
   aboutToAppear(): void {
+    this.category = this.data.shelfCategory;
+    this.shown = this.data.shelfShown;
     this.data.shelf(r.shelf);
+  }
+
+  @Computed
+  get reset(): number { return r.reselected; }
+
+  @Monitor('reset')
+  top(): void {
+    if (r.shelf !== 3 && r.tab === 3) this.scroller.scrollTo({ xOffset: 0, yOffset: 0, animation: r.p.move });
+  }
+
+  @Monitor('category', 'shown')
+  store(): void {
+    this.data.shelfCategory = this.category;
+    this.data.shelfShown = this.shown;
   }
 
   @Computed
@@ -244,6 +260,12 @@ export struct ShelfPage {
                 Scroll(this.scroller) {
                   this.content()
                 }.width('100%').height('100%').align(Alignment.Top).scrollBar(BarState.Off)
+                  .initialOffset({ yOffset: this.data.positions.get(10 + r.shelf) ?? 0 })
+                  .onDidScroll((_x: number, y: number) => {
+                    if (r.tab === 3 && r.shelf !== 3 && y) {
+                      this.data.positions.set(10 + r.shelf, Math.max(0, this.scroller.currentOffset().yOffset));
+                    }
+                  })
                   .onReachEnd(() => { this.shown += 36; })
               }.layoutWeight(1).onRefreshing(() => {
                 this.pulling = true;

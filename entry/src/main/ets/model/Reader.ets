@@ -96,6 +96,7 @@ export class Reader {
   @Trace art?: Artworks;
   @Trace routes: Route[] = [];
   @Trace tab: number = 0;
+  @Trace reselected: number = 0;
   @Trace shelf: number = 0;
   @Trace expanded: boolean = false;
   @Trace panel: PanelName = '';
@@ -1307,9 +1308,13 @@ export class Reader {
       this.expand(true);
       return;
     }
+    if (this.tab === index && !this.routes.length && !this.panel && !this.expanded && (index !== 3 || shelf === this.shelf)) {
+      this.reselected++;
+      return;
+    }
     this.routes = [];
     this.tab = index;
-    this.shelf = shelf;
+    if (index === 3) this.shelf = shelf;
     this.panel = '';
     this.expanded = false;
     this.bars();
@@ -1351,14 +1356,14 @@ export class Reader {
 
   expand(start: boolean): void {
     const lead = this.lead();
-    if (!lead) {
+    if (!lead && !this.audio.error) {
       this.go('find');
       return;
     }
     this.panel = '';
     this.expanded = true;
     this.bars();
-    if (!this.audio.book) this.player?.open(lead.item_id, undefined, start);
+    if (!this.audio.book && lead && !this.audio.error) this.player?.open(lead.item_id, undefined, start);
     else if (start && !this.audio.playing && !this.audio.loading) this.player?.play();
   }
 

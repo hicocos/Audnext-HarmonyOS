@@ -80,6 +80,9 @@ export class Books {
   @Trace skipSignal: number = 0;
   readonly subtitles: SubtitleStore;
   readonly notes: Notes;
+  readonly positions = new Map<number, number>();
+  shelfCategory = 0;
+  shelfShown = 48;
   private api: Client;
   private db: Store;
   private journal: Journal;
@@ -235,6 +238,9 @@ export class Books {
   }
 
   setLibrary(id: string): void {
+    this.positions.clear();
+    this.shelfShown = 48;
+    this.shelfCategory = 0;
     this.library = id;
     this.db.write(this.api.owner, 'prefs', 'library', id);
     this.recent = [];

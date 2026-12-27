@@ -1,3 +1,4 @@
+import { SectionScroll } from './TabBody';
 import { Book, people } from '../core/Models';
 import { offlineTitles } from '../core/Orders';
 import { daySeed, selection } from '../core/Discovery';
@@ -146,7 +147,7 @@ export struct DiscoverPage {
   @Monitor('picks')
   changed(): void {
     const next = selection(this.picks);
-    const current = this.source.items[this.slot]?.item_id;
+    const current = this.source.items[this.slot]?.item_id ?? this.data.featured?.item_id;
     const index = current ? next.carousel.findIndex((book: Book) => book.item_id === current) : 0;
     this.source.change(next.carousel);
     this.count = next.carousel.length;
@@ -212,7 +213,7 @@ export struct DiscoverPage {
         else if (r.copies.length) { link({ label: '本机下载', tap: () => r.go('downloads') }) }
       }.height(61).width('100%').padding({ left: 19, right: 10 })
       Refresh({ refreshing: this.pulling }) {
-        Scroll() {
+        SectionScroll({ index: 1 }) {
           Column() {
             if (!this.online) {
               Row() {
@@ -281,7 +282,7 @@ export struct DiscoverPage {
               }.width('100%').padding(11).margin({ top: 12 }).onClick(() => r.go('find'))
             }
           }.width('100%').padding({ top: 6, left: 19, right: 19, bottom: reach() })
-        }.width('100%').height('100%').align(Alignment.Top).scrollBar(BarState.Off)
+        }
       }.layoutWeight(1).onRefreshing(() => {
         if (!this.connected) {
           this.pulling = false;

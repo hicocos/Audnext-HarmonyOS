@@ -215,6 +215,15 @@ struct ManageCopies {
 @ComponentV2
 export struct DownloadCenter {
   @Param embedded: boolean = false;
+  private scroller = new Scroller();
+
+  @Computed
+  get reset(): number { return r.reselected; }
+
+  @Monitor('reset')
+  top(): void {
+    if (this.embedded && r.shelf === 3 && r.tab === 3) this.scroller.scrollToIndex(0, r.p.move);
+  }
   @Local now: number = Date.now();
   @Local filter: number = 0;
   @Local query: string = '';
@@ -279,7 +288,7 @@ export struct DownloadCenter {
           action({ icon: $r('app.media.ic_settings'), label: '下载设置', color: r.p.ink, tap: () => r.go('settings', 'network') })
         }.width('100%').padding({ left: 6, right: 6 })
       }
-      List({ space: 10 }) {
+      List({ space: 10, scroller: this.scroller }) {
         ListItem() { this.status() }
         if (r.copies.length || r.batch) {
           ListItem() {
