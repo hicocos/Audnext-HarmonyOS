@@ -22,6 +22,7 @@ interface FieldArgs {
 @ComponentV2
 export struct Login {
   @Local address: string = r.loginOrigin;
+  @Local reconnect: boolean = r.reconnectProfile;
   @Local ca: string = r.loginCA ?? '';
   @Local showCA: boolean = false;
   @Local name: string = r.loginName;
@@ -66,6 +67,11 @@ export struct Login {
   }
 
   aboutToAppear(): void {
+    r.readLogins();
+    if (this.reconnect && this.address && this.name) {
+      r.reconnectProfile = false;
+      this.connect();
+    }
     r.loginBack = (): boolean => {
       if (this.working) return true;
       if (this.captcha) this.captcha = '';
@@ -100,6 +106,7 @@ export struct Login {
   }
 
   private changeSite(): void {
+    this.reconnect = false;
     this.reset('login');
     this.site = undefined;
     this.target = undefined;
@@ -206,6 +213,7 @@ export struct Login {
             this.binding = false;
             this.code = '';
             if (e.status === 401) this.error = '登录未通过，请核对本站用户名和密码';
+            else this.error = '此账号无需再绑定 Telegram，请再次点「登录」。';
           } else if (e.code === 'STATE_CONFLICT') {
             this.conflict = true;
             this.error = '原设备已失效，请重新登记。';
@@ -312,6 +320,9 @@ export struct Login {
         .textOverflow({ overflow: TextOverflow.Ellipsis })
       this.link('更换站点', () => this.changeSite())
     }.width('100%')
+    if (this.reconnect) {
+      caption({ text: '请重新登录，收听记录已保留。', color: r.p.muted })
+    }
     if (this.site?.maintenance) {
       caption({ text: '站点正在维护，部分账号可能暂时无法登录。', color: r.p.orange })
     }
@@ -402,12 +413,20 @@ export struct Login {
             caption({ text: profile.origin, color: r.p.muted, size: 12 })
           }.alignItems(HorizontalAlign.Start).layoutWeight(1).margin({ left: 9 })
             .onClick(() => r.run(() => r.switchTo(profile)))
-          this.link('登录', () => r.run(() => r.switchTo(profile)))
+          this.link(r.signedProfiles.has(ownerKey(profile)) ? '进入' : '登录', () => r.run(() => r.switchTo(profile)))
           action({ icon: $r('app.media.ic_delete'), label: '移除账号', color: r.p.danger, tap: () => {
             this.getUIContext().showAlertDialog({
               title: '从本机移除账号？', message: '保留服务器账号、设备编号和待同步记录。',
               primaryButton: { value: '取消', action: () => {} },
-              secondaryButton: { value: '移除', action: () => r.run(() => r.remove(profile)) }
+              secondaryButton: { value: '移除', action: () => r.run(async () => {
+                await r.remove(profile);
+                if (this.address === profile.origin && (!this.name.trim() || this.name === profile.account.username) &&
+                  !r.profiles.some((p: Profile) => ownerKey(p) === ownerKey(profile))) {
+                  this.changeSite();
+                  this.addressChanged('');
+                  this.name = '';
+                }
+              }) }
             });
           }, size: 20 })
         }.width('100%').constraintSize({ minHeight: 56 })
@@ -441,6 +460,9 @@ export struct Login {
             .letterSpacing(r.p.glass && !this.site ? -1.75 : 0).maxLines(3)
             .textAlign(r.p.glass ? TextAlign.Center : TextAlign.Start)
             .margin({ top: r.p.glass ? 14 : 28, bottom: this.site ? 8 : this.roomy() && r.p.glass ? 45 : 30 })
+          if (r.incoming && !this.site) {
+            Text('登录后查看分享的书籍').width('100%').fontSize(14).fontColor(r.p.muted).margin({ bottom: 14 })
+          }
           if (this.site) {
             this.account()
           } else {

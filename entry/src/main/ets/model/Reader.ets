@@ -61,6 +61,9 @@ const DEVICE = '@device';
 export class Reader {
   @Trace profile?: Profile;
   @Trace profiles: Profile[] = [];
+  @Trace signedProfiles: Set<string> = new Set();
+  private credentialRead = 0;
+  reconnectProfile = false;
   @Trace prefs: Preferences = new Preferences();
   @Trace p: Palette = new Palette();
   @Trace systemColor: number = 0x366CA8;
@@ -602,8 +605,22 @@ export class Reader {
       throw new Error('当前设备不支持扫码，请手动填写站点地址');
     }
     const result = await scanBarcode.startScanForResult(this.context,
-      { scanTypes: [scanCore.ScanType.QR_CODE], enableMultiMode: false });
+      { scanTypes: [scanCore.ScanType.QR_CODE], enableMultiMode: false, enableAlbum: true });
     return originOf(result.originalValue, true);
+  }
+
+  async readLogins(): Promise<void> {
+    const generation = ++this.credentialRead;
+    const signed = new Set<string>();
+    for (const profile of this.profiles) {
+      if (generation !== this.credentialRead) return;
+      const key = ownerKey(profile);
+      try {
+        const tokens = await this.vault.read(key);
+        if (tokens && ownerKey(tokens) === key && tokens.refreshUntil > Date.now()) signed.add(key);
+      } catch {}
+    }
+    if (generation === this.credentialRead) this.signedProfiles = signed;
   }
 
   private readProfiles(): void {
@@ -656,6 +673,7 @@ export class Reader {
     this.profile = profile;
     this.client = client;
     this.readPrefs();
+    this.reconnectProfile = false;
     this.loginOrigin = '';
     this.loginCA = undefined;
     this.loginName = '';
@@ -894,6 +912,7 @@ export class Reader {
   }
 
   preselect(profile: Profile): void {
+    this.reconnectProfile = true;
     this.loginOrigin = profile.origin;
     this.loginCA = profile.localCA;
     this.loginName = profile.account.username;
@@ -935,6 +954,7 @@ export class Reader {
         this.loginKey++;
       }
       this.readProfiles();
+      this.readLogins();
       if (localHttp(profile.origin) && !this.profiles.some((p: Profile) => p.origin === profile.origin)) {
         this.enableLocal().access.revoke(profile.origin);
       }
@@ -1062,6 +1082,7 @@ export class Reader {
       this.incoming = undefined;
       this.waiting = '';
       this.rememberSleep = true;
+      this.reconnectProfile = false;
       this.loginOrigin = '';
       this.loginCA = undefined;
       this.loginName = '';
@@ -1080,6 +1101,7 @@ export class Reader {
       } catch (e) {
         this.loginError = explain(e as Error);
       }
+      if (!keepActive) this.readLogins();
     }
   }
 
@@ -1181,6 +1203,8 @@ export class Reader {
       this.localNetwork = undefined;
       this.prompted = '';
       this.localCandidate = '';
+      this.credentialRead++;
+      this.signedProfiles = new Set();
       this.profiles = [];
       this.context = undefined;
       this.loginBack = undefined;

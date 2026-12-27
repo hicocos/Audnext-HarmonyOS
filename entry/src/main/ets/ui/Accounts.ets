@@ -16,6 +16,8 @@ export struct AccountsPage {
   @Param @Require route: Route;
   @Local selected?: Profile;
 
+  aboutToAppear(): void { r.readLogins(); }
+
   private async copy(): Promise<void> {
     const data = pasteboard.createData(pasteboard.MIMETYPE_TEXT_PLAIN, this.profile.origin);
     await pasteboard.getSystemPasteboard().setData(data);
@@ -38,7 +40,8 @@ export struct AccountsPage {
       Row() {
         Text(value.account.username).fontSize(15).fontColor(r.p.ink).layoutWeight(1).maxLines(1)
         if (current) { caption({ text: '当前账号', color: r.p.primary }) }
-        else { link({ label: '切换', tap: () => r.run(() => r.switchTo(value)) }) }
+        else { link({ label: r.signedProfiles.has(ownerKey(value)) ? '切换' : '重新登录',
+          tap: () => r.run(() => r.switchTo(value)) }) }
       }.width('100%').height(44)
       if (current && localHttp(value.origin)) {
         if (r.localPaused) { link({ label: '确认连接', tap: () => { r.askLocal(value.origin); } }) }
