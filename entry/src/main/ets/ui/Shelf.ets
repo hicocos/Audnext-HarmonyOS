@@ -1,6 +1,7 @@
 import { DownloadCenter } from './DownloadCenter';
 import { Book, Collection, Page, TrackFavorite, people } from '../core/Models';
 import { allPages, listCount } from '../core/Library';
+import { offlineTitles } from '../core/Orders';
 import { QueueItem } from '../core/Player';
 import { clock } from '../core/Timeline';
 import { explain } from '../core/Site';
@@ -113,6 +114,17 @@ export struct ShelfPage {
     this.data.shelf(r.shelf);
   }
 
+  @Computed
+  get connected(): boolean { return r.connected; }
+
+  @Computed
+  get resumed(): Book[] { return offlineTitles(r.copies, this.data.history, true); }
+
+  @Monitor('connected')
+  networkChanged(): void {
+    if (this.data === r.books) this.data.shelf(r.shelf);
+  }
+
   private switchPage(i: number): void {
     if (r.shelf === i) return;
     if (r.shelf !== 3) this.scroller.scrollTo({ xOffset: 0, yOffset: 0 });
@@ -158,7 +170,17 @@ export struct ShelfPage {
   @Builder
   content() {
     Column() {
-      if (this.data.shelfError) {
+      if (!r.connected && r.shelf === 0) {
+        section({ title: '可离线续听', label: r.copies.length ? '全部下载' : '', more: () => this.switchPage(3) })
+        ForEach(this.resumed.slice(0, this.shown), (book: Book) => {
+          BookRow({ book: book, listen: () => r.listenLocal(book.item_id) })
+        }, (book: Book) => book.item_id + '/' + (book.card?.progress_ms ?? 0))
+        if (!this.resumed.length) {
+          hint({ title: '暂无可离线续听的书', message: '重新连接后可查看其他设备的收听记录。' })
+        }
+      } else if (!r.connected && r.shelf === 1) {
+        hint({ title: '网络未连接', message: '联网后可查看收藏的专辑和音频。', icon: $r('app.media.ic_cloud_off') })
+      } else if (this.data.shelfError) {
         failure({ message: this.data.shelfError, retry: () => this.data.shelf(r.shelf) })
       } else if (r.shelf === 0) {
         section({ title: '最近在听', label: '已听完', more: () => r.go('history') })
@@ -171,12 +193,19 @@ export struct ShelfPage {
       } else if (r.shelf === 1) {
         this.favorites()
       } else if (r.shelf === 2) {
-        section({ title: '我的书单', label: '新建书单', more: () => { r.editingBook = undefined; r.panel = 'createList'; } })
+        if (this.data.localLists) {
+          section({ title: '本机书单' })
+          caption({ text: '仅显示之前打开过的书单及其中可离线播放的书。', color: r.p.muted })
+        } else {
+          section({ title: '我的书单', label: '新建书单', more: () => { r.editingBook = undefined; r.panel = 'createList'; } })
+        }
         ForEach(this.data.collections, (list: Collection) => {
           this.collection(list)
         }, (list: Collection) => list.collection_id + '/' + list.revision)
         if (!this.data.collections.length && !this.data.loadingShelf) {
-          hint({ title: '还没有书单', message: '新建书单，按喜欢的顺序收听。', icon: $r('app.media.ic_queue_music') })
+          hint({ title: this.data.localLists ? '暂无可离线收听的书单' : '还没有书单',
+            message: this.data.localLists ? '联网打开书单并下载其中的书籍。' : '新建书单，按喜欢的顺序收听。',
+            icon: $r('app.media.ic_queue_music') })
         }
       }
       if (this.data.loadingShelf && !this.pulling) { loading({}) }

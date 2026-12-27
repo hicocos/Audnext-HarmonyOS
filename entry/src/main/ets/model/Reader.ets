@@ -2,6 +2,7 @@ import { Download, Downloads, validCopy } from '../core/Downloads';
 import { PageName, PanelName } from '../core/Navigation';
 import { BookLink } from '../core/Sharing';
 import { SleepRecord } from '../core/Practice';
+import { offlineTitles } from '../core/Orders';
 import { canDownload, DownloadGrant, permitted } from '../core/Library';
 import { Cancellation } from '../core/Cancel';
 import { AudioFiles, networkType } from '../platform/Storage';
@@ -412,6 +413,8 @@ export class Reader {
     this.sync = sync;
     this.journal = journal;
     const books = new Books(client, profile, this.db, journal);
+    books.online = () => this.connected;
+    books.downloads = downloads;
     this.books = books;
     books.notes.flush().catch(() => {});
     const controls = new SystemControls(this.context!, player, this.art);
@@ -805,7 +808,7 @@ export class Reader {
 
   lead(): Book | undefined {
     const data = this.books;
-    if (!this.connected && this.copies.length) return this.audio.book ?? this.copies.find((v: Download) => validCopy(v))?.item;
+    if (!this.connected) return this.audio.book ?? offlineTitles(this.copies, data?.history ?? [])[0];
     return this.audio.book ?? data?.recent[0] ?? data?.home?.recently_added[0] ?? data?.history[0]?.book;
   }
 

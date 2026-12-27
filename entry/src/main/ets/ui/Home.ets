@@ -1,4 +1,4 @@
-import { Download, validCopy } from '../core/Downloads';
+import { offlineTitles } from '../core/Orders';
 import { elapsed } from '../core/History';
 import { Book, people } from '../core/Models';
 import { clock, percent } from '../core/Timeline';
@@ -51,7 +51,7 @@ export struct HomePage {
   }
 
   private candidates(): Book[] {
-    const list = !r.connected ? r.copies.filter((v: Download) => validCopy(v)).map((v: Download) => v.item) :
+    const list = !r.connected ? offlineTitles(r.copies, this.data.history) :
       this.data.recent.slice();
     const current = r.audio.book;
     if (current && r.audio.message !== '已听完') {
@@ -61,6 +61,7 @@ export struct HomePage {
   }
 
   private added(): Book[] {
+    if (!r.connected) return [];
     const id = this.candidates()[0]?.item_id ?? this.data.home?.recently_added?.[0]?.item_id;
     return this.data.home?.recently_added?.filter((v: Book) => v.item_id !== id) ?? [];
   }
@@ -167,6 +168,8 @@ export struct HomePage {
       }
       if (this.candidates().length) {
         this.banner({ book: this.candidates()[0], resume: true })
+      } else if (!r.connected) {
+        hint({ title: '网络未连接', message: '联网后可查看书库和其他设备的收听记录。', icon: $r('app.media.ic_cloud_off') })
       } else if (this.data.busy && !this.data.home) {
         loading({ label: '正在读取书库' })
       } else if (this.data.home?.recently_added?.length) {
@@ -180,7 +183,7 @@ export struct HomePage {
           Text('查看本机已下载的音频').fontColor(r.p.primary).fontSize(15).layoutWeight(1)
           glyph({ icon: $r('app.media.ic_chevron_right'), color: r.p.muted, size: 19 })
         }.width('100%').padding(16).attributeModifier(new Glass(r.p, 19)).onClick(() => r.go('downloads'))
-      } else if (this.data.error) { failure({ message: this.data.error, retry: () => this.data.refreshHome() }) }
+      } else if (this.data.error && r.connected) { failure({ message: this.data.error, retry: () => this.data.refreshHome() }) }
       if (this.candidates().length > 1) {
         Column() {
           section({ title: '最近收听', label: '全部在听', more: () => r.select(3, 0) })
@@ -195,13 +198,13 @@ export struct HomePage {
           strip({ books: this.added() })
         }.margin({ top: 12 })
       }
-      if (this.data.home?.continue_series?.length) {
+      if (r.connected && this.data.home?.continue_series?.length) {
         Column() {
           section({ title: '系列下一卷' })
           strip({ books: this.data.home!.continue_series })
         }.margin({ top: 11 })
       }
-      if (this.data.home?.counts && this.data.home!.counts.readable_items >= 0) {
+      if (r.connected && this.data.home?.counts && this.data.home!.counts.readable_items >= 0) {
         Row() {
           this.count({ name: '馆藏', value: this.data.home!.counts.readable_items, tap: () => r.go('find') })
           this.count({ name: '在听', value: this.data.home!.counts.in_progress_items, tap: () => r.select(3, 0) })
@@ -209,7 +212,7 @@ export struct HomePage {
         }.width('100%').padding({ top: 13, bottom: 13 }).borderRadius(21)
           .backgroundColor(alpha(r.p.light, 0.75)).margin({ top: 18 })
       }
-      if (!this.data.busy && !this.data.error && !this.candidates().length && !this.data.home?.recently_added?.length) {
+      if (r.connected && !this.data.busy && !this.data.error && !this.candidates().length && !this.data.home?.recently_added?.length) {
         hint({ title: '还没有可收听的书', message: '可以在「发现」中查看有权访问的书库。', icon: $r('app.media.ic_library_books') })
       }
     }.width('100%').padding({ left: 19, right: 19, top: 6, bottom: reach() })

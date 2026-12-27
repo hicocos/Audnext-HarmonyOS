@@ -24,7 +24,7 @@ export struct HistoryPage {
   private scroller = new Scroller();
 
   aboutToAppear(): void {
-    this.switchTo(0);
+    this.switchTo(r.connected ? 0 : 2);
   }
 
   private switchTo(tab: number): void {

@@ -154,3 +154,37 @@ test('a foreground refresh checks one prior entitlement per library and avoids d
   assert.ok(r.allowed(book))
   assert.ok(!r.grants.has('sibling') && !r.grants.has('other'))
 })
+
+test('previously opened collections work offline, stay read-only and disappear after a denial', async () => {
+  const collection = { collection_id: 'favorites', name: '秋日', revision: 4, items: [book] }
+  let online = true, denied = false, calls = 0
+  const books = library(() => {
+    calls++
+    return denied ? response({code: 'FORBIDDEN'}, 403) : response({ items: [collection] })
+  })
+  books.online = () => online
+  books.downloads = {
+    list: () => [{item: book, version:'v1', status:'ready', checked:Date.now(), expires:Date.now()+60000,
+      done:2, count:2, total:90, bytes:90}],
+    cached: () => book
+  }
+  const remote = await books.list('favorites', true)
+  assert.equal(remote.revision, 4)
+  online = false
+  await books.shelf(2)
+  assert.ok(books.localLists)
+  assert.equal(books.collections.length, 1)
+  const local = await books.list('favorites', true)
+  assert.ok(local.local)
+  assert.equal(local.items[0].item_id, 'book')
+  await assert.rejects(books.saveList(local, '修改', []), /连接站点/)
+  await assert.rejects(books.deleteList(local), /连接站点/)
+  await assert.rejects(books.list('favorites'))
+  assert.equal(calls, 1)
+  online = true
+  denied = true
+  await assert.rejects(books.list('favorites', true), e => e.status === 403)
+  online = false
+  await books.shelf(2)
+  assert.equal(books.collections.length, 0)
+})

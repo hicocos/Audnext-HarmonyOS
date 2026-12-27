@@ -226,6 +226,7 @@ export interface Bookmark {
 }
 
 export interface Collection {
+  local?: boolean;
   collection_id: string;
   revision: number;
   name?: string;

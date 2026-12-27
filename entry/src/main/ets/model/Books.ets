@@ -5,10 +5,12 @@ import { SubtitleStore } from '../core/TimedText';
 import { Book, Bookmark, Collection, Entry, Home, Library, Page, Profile, entryBook } from '../core/Models';
 import { collectionBody, collectionPath, discover, favorites, Inbox, isFavorite, libraries, params,
   allPages, catalog, missingEntries } from '../core/Library';
-import { ApiError, Client, explain, safeId } from '../core/Site';
+import { ApiError, Client, NetworkError, explain, safeId } from '../core/Site';
 import { Store } from '../core/Store';
 import { Branch, Journal, Resume } from '../core/Sync';
 import { Notes } from '../core/Notes';
+import { Orders, unavailable } from '../core/Orders';
+import { Downloads } from '../core/Downloads';
 import { NativeServices } from '../platform/Database';
 import { randomId } from '../platform/Network';
 
@@ -26,6 +28,9 @@ export class Books {
   @Trace recent: Book[] = [];
   @Trace favoriteBooks: Book[] = [];
   @Trace collections: Collection[] = [];
+  @Trace localLists: boolean = false;
+  downloads?: Downloads;
+  online: () => boolean = () => true;
   @Trace history: Resume[] = [];
   @Trace unconfirmed: Map<string, Resume> = new Map();
   @Trace dailyGoal: number = 0;
@@ -55,6 +60,7 @@ export class Books {
   private api: Client;
   private db: Store;
   private journal: Journal;
+  private orders: Orders;
   private profile: Profile;
   private noticeId: number = 0;
   private listId: number = 0;
@@ -73,6 +79,7 @@ export class Books {
     this.notes = new Notes(client, db, new NativeServices());
     this.notes.onChange = () => { this.marksSignal++; };
     this.db = db;
+    this.orders = new Orders(client.owner, db);
     this.profile = profile;
     this.announcement = profile.site.announcement?.trim() ?? '';
     this.read = db.read<string>(client.owner, 'prefs', 'readAnnouncement') ?? '';
@@ -106,6 +113,7 @@ export class Books {
     const local = this.journal.dayTotal(day);
     if (this.todayLocal) this.todayMs = local;
     try {
+      if (!this.online()) throw new NetworkError();
       const data = await this.api.get<Listening>('me/listening' + params({ days: '7', time_zone: timeZone() }));
       const today = data.series[data.series.length - 1]?.listened_ms;
       if (!Number.isSafeInteger(today) || today < 0 || data.series.length !== 7) throw new Error('统计周期无效');
@@ -151,6 +159,11 @@ export class Books {
   async start(): Promise<void> {
     this.refreshHome();
     this.notifications();
+    if (!this.online()) return;
+    await this.loadLibraries();
+  }
+
+  async loadLibraries(): Promise<void> {
     try {
       this.libraries = await libraries(this.api);
       if (this.library && !this.libraries.some((l: Library) => l.library_id === this.library)) this.setLibrary('');
@@ -174,6 +187,11 @@ export class Books {
     const read = ++this.recentId;
     this.refreshToday(true);
     this.history = this.journal.history(48);
+    if (!this.online()) {
+      this.busy = false;
+      this.error = '';
+      return;
+    }
     this.busy = true;
     this.error = '';
     const url = 'me/library-home' + params({ 'library_id': this.library, 'recent_limit': '12' });
@@ -211,6 +229,7 @@ export class Books {
 
   async notifications(): Promise<void> {
     const id = ++this.noticeId;
+    if (!this.online()) return;
     try {
       const url = 'me/notifications/summary' + (this.profile.site.site_messages ? '?include_messages=true' : '');
       const inbox = await this.api.get<Inbox>(url);
@@ -247,6 +266,7 @@ export class Books {
     this.shelfError = '';
     this.loadingShelf = true;
     try {
+      if (!this.online() && index !== 2) return;
       if (index === 0) await this.moreRecent();
       if (index === 1) {
         const books = await favorites(this.api);
@@ -261,7 +281,7 @@ export class Books {
         this.favoriteBusy.forEach((key: string) => { state.set(key, !!this.favoritesMap.get(key)); });
         this.favoritesMap = state;
       }
-      if (index === 2) await this.lists();
+      if (index === 2) await this.lists(true);
     } catch (e) {
       if (id === this.shelfId) this.shelfError = explain(e as Error);
     } finally {
@@ -296,28 +316,66 @@ export class Books {
     }
   }
 
-  async lists(): Promise<void> {
-    const id = ++this.listId;
-    const page = await this.api.get<Page<Collection>>(collectionPath());
-    if (id !== this.listId) return;
-    this.collections = page.items.filter((list: Collection) =>
-      !!list.name && list.collection_id !== '00000000-0000-0000-0000-000000000000');
+  private offlineLists(id?: string): Collection[] {
+    const files = this.downloads;
+    return files ? this.orders.available(files.list(), (item: string) => files.cached(item), id) : [];
   }
 
-  async list(id: string): Promise<Collection> {
-    const page = await this.api.get<Page<Collection>>(collectionPath(id));
-    const list = page.items.find((v: Collection) => v.collection_id === id);
-    if (!list?.name || !Array.isArray(list.items)) throw new Error('没有找到这个书单');
-    return list;
+  private rememberOrder(list: Collection): void {
+    try {
+      this.orders.remember(list);
+    } catch {
+      // A cache write failure must not turn a successful remote edit into a second edit.
+    }
+  }
+
+  async lists(allowLocal: boolean = false): Promise<void> {
+    const id = ++this.listId;
+    try {
+      if (!this.online()) throw new NetworkError();
+      const rows = await allPages<Collection>(this.api, collectionPath());
+      if (id !== this.listId) return;
+      this.localLists = false;
+      this.collections = rows.filter((list: Collection) =>
+        !!list.name && list.collection_id !== '00000000-0000-0000-0000-000000000000');
+      try { this.orders.retain(this.collections); } catch {}
+    } catch (e) {
+      if (id !== this.listId) return;
+      if (!allowLocal || !unavailable(e as Error)) throw e as Error;
+      this.collections = this.offlineLists();
+      this.localLists = true;
+    }
+  }
+
+  async list(id: string, allowLocal: boolean = false): Promise<Collection> {
+    try {
+      if (!this.online()) throw new NetworkError();
+      const page = await this.api.get<Page<Collection>>(collectionPath(id));
+      const list = page.items.find((v: Collection) => v.collection_id === id);
+      if (!list?.name || !Array.isArray(list.items)) {
+        this.orders.forget(id);
+        throw new Error('没有找到这个书单');
+      }
+      this.rememberOrder(list);
+      return list;
+    } catch (e) {
+      if (e instanceof ApiError && [403, 404, 410].includes(e.status)) this.orders.forget(id);
+      if (!allowLocal || !unavailable(e as Error)) throw e as Error;
+      const local = this.offlineLists(id)[0];
+      if (!local) throw new Error('书单里没有可离线收听的书，请联网后重试');
+      return local;
+    }
   }
 
   async saveList(list: Collection, name: string, entries: Entry[]): Promise<void> {
+    if (list.local || !this.online()) throw new Error('请连接站点后再编辑书单');
     const body = collectionBody(list, name, entries, !!this.profile.site.collection_tracks);
     const saved = await this.api.json<Collection>('PUT', 'me/collections/' + safeId(list.collection_id), body, randomId());
     if (!Number.isSafeInteger(saved.revision) || saved.revision < list.revision) throw new Error('书单修订号无效，请刷新后重试');
     this.listId++;
     const summary: Collection = { collection_id: list.collection_id, name: name.trim(), revision: saved.revision,
       item_count: entries.length, track_count: entries.filter((entry: Entry) => !!(entry.track || entry.source_track_id)).length };
+    this.rememberOrder({ collection_id: list.collection_id, name: name.trim(), revision: saved.revision, items: entries });
     this.collections = [summary].concat(this.collections.filter((v: Collection) => v.collection_id !== list.collection_id));
     this.lists().catch(() => {});
   }
@@ -342,9 +400,11 @@ export class Books {
   }
 
   async deleteList(list: Collection): Promise<void> {
+    if (list.local || !this.online()) throw new Error('请连接站点后再编辑书单');
     await this.api.json<Object>('DELETE', 'me/collections/' + safeId(list.collection_id) +
       '?expected_revision=' + list.revision + '&include_tracks=true');
     this.listId++;
+    this.orders.forget(list.collection_id);
     this.collections = this.collections.filter((v: Collection) => v.collection_id !== list.collection_id);
   }
 

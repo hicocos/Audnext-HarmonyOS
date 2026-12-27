@@ -14,6 +14,7 @@ import { ConfirmSheet, ReaderSheet } from './Drawer';
 import { AudioFavorites } from './Shelf';
 import { DownloadPicker } from './DownloadPicker';
 import { albumIds } from '../core/Downloads';
+import { albumEdge, albumOrder, moveAlbum } from '../core/Orders';
 
 function asEntry(book: Book, track?: Track): Entry {
   return { item_id: book.item_id, title: book.title, track: track, media_version_id: book.media_version_id };
@@ -422,17 +423,11 @@ struct ListEditor {
 
   aboutToAppear(): void {
     this.title = this.list.name ?? '';
-    this.rows = (this.list.items ?? []).slice();
+    this.rows = albumOrder(this.list.items ?? []);
   }
 
   private move(index: number, offset: number): void {
-    const rows = this.rows.slice();
-    const row = rows.splice(index, 1)[0];
-    if (offset) {
-      const dest = Math.max(0, Math.min(rows.length, index + offset));
-      rows.splice(dest, 0, row);
-    }
-    this.rows = rows;
+    this.rows = moveAlbum(this.rows, index, offset);
   }
 
   private async commit(remove: boolean): Promise<void> {
@@ -474,9 +469,11 @@ struct ListEditor {
                     Text(e.track ? audioTitle(e.track, i) : e.title).maxLines(2).fontSize(15).fontColor(r.p.ink)
                     if (e.track) { caption({ text: e.title, color: r.p.muted, size: 13 }) }
                   }.alignItems(HorizontalAlign.Start).layoutWeight(1)
-                  action({ icon: $r('app.media.ic_north'), label: '上移', color: i ? r.p.primary : r.p.hairline,
+                  action({ icon: $r('app.media.ic_north'), label: '上移',
+                    color: albumEdge(this.rows, i, -1) > 0 ? r.p.primary : r.p.hairline,
                     tap: () => { if (i) this.move(i, -1); }, size: 20 })
-                  action({ icon: $r('app.media.ic_south'), label: '下移', color: i + 1 < this.rows.length ? r.p.primary : r.p.hairline,
+                  action({ icon: $r('app.media.ic_south'), label: '下移',
+                    color: albumEdge(this.rows, i, 1) + 1 < this.rows.length ? r.p.primary : r.p.hairline,
                     tap: () => { if (i + 1 < this.rows.length) this.move(i, 1); }, size: 20 })
                   action({ icon: $r('app.media.ic_remove'), label: '移出书单', color: r.p.danger, tap: () => this.move(i, 0) })
                 }.width('100%').constraintSize({ minHeight: 57 })
@@ -526,8 +523,19 @@ export struct CollectionPage {
     return r.mayDownload && this.candidates.some((id: string) => r.grants.has(id));
   }
 
-  @Monitor('generation')
+  @Computed
+  get connected(): boolean { return r.connected; }
+
+  @Monitor('generation', 'connected')
+  reconnect(): void {
+    if (this.route.name === 'collection' && r.books === this.data) {
+      if (!r.panel) this.load();
+      else if (r.panel !== 'batchDownload') this.probe();
+    }
+  }
+
   probe(): void {
+    if (this.list?.local) return;
     const item = albumIds(this.items, r.copies)[0];
     if (item && r.books === this.data && r.connected && r.visible && r.profile?.site.web_download !== false &&
       !r.profile?.site.maintenance && r.panel !== 'batchDownload') {
@@ -546,10 +554,10 @@ export struct CollectionPage {
     this.busy = true;
     this.issue = '';
     try {
-      const list = await this.data.list(this.route.arg);
+      const list = await this.data.list(this.route.arg, true);
       if (id !== this.ticket) return;
       this.list = list;
-      this.items = list.items ?? [];
+      this.items = albumOrder(list.items ?? []);
       this.source.reset(this.items.map((_e: Entry, i: number) => i));
       this.probe();
     } catch (e) {
@@ -565,6 +573,7 @@ export struct CollectionPage {
     this.items.forEach((e: Entry, i: number) => {
       if (!playableEntry(e)) return;
       queue.push({ itemId: e.item_id, track: e.track?.track_id, version: e.media_version_id,
+        source: this.list?.local ? 'offline' : undefined,
         title: e.track ? audioTitle(e.track, i) : e.title, album: e.track ? e.title : '整本专辑',
         duration: e.track?.duration_ms ?? e.preview?.duration_ms });
       if (i < from) index++;
@@ -595,7 +604,7 @@ export struct CollectionPage {
     Column() {
       Row() {
         backTitle({ title: this.list?.name ?? this.route.label })
-        if (this.list && !this.issue) {
+        if (this.list && !this.list.local && !this.issue && r.connected) {
           if (this.canBatch) {
             action({ icon: $r('app.media.ic_download'), label: '批量下载', color: r.p.ink,
               tap: () => { r.panel = 'batchDownload'; } })
@@ -615,10 +624,12 @@ export struct CollectionPage {
           pill({ text: '全部播放', icon: $r('app.media.ic_play_arrow'), p: r.p, tap: () => this.play(0) })
         }.width('100%').padding(17).attributeModifier(new Glass(r.p, 21)).margin({ bottom: 8 })
         Row() {
-          caption({ text: '书单内容', color: r.p.muted })
+          caption({ text: this.list.local ? '仅显示已下载的书籍' : '书单内容', color: r.p.muted })
           Blank()
-          link({ label: '调整顺序', tap: () => { r.panel = 'editList'; } })
-        }.width('100%')
+          if (!this.list.local && r.connected) {
+            link({ label: '调整顺序', tap: () => { r.panel = 'editList'; } })
+          }
+        }.width('100%').height(44)
         List() {
           LazyForEach(this.source, (i: number) => {
             ListItem() { this.row(this.items[i], i) }
