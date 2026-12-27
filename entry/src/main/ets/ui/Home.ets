@@ -1,6 +1,6 @@
 import { offlineTitles } from '../core/Orders';
 import { elapsed } from '../core/History';
-import { Book, people } from '../core/Models';
+import { Book, Home, people } from '../core/Models';
 import { clock, percent } from '../core/Timeline';
 import { Books } from '../model/Books';
 import { r } from '../model/Reader';
@@ -27,7 +27,11 @@ export struct HomePage {
 
   aboutToAppear(): void {
     this.data.refreshToday();
+    this.data.refreshHome(false);
   }
+
+  @Computed
+  get overview(): Home | undefined { return this.data.home ?? this.data.preview; }
 
   @Builder
   summary() {
@@ -63,7 +67,7 @@ export struct HomePage {
   private added(): Book[] {
     if (!r.connected) return [];
     const id = this.candidates()[0]?.item_id ?? this.data.home?.recently_added?.[0]?.item_id;
-    return this.data.home?.recently_added?.filter((v: Book) => v.item_id !== id) ?? [];
+    return this.overview?.recently_added?.filter((v: Book) => v.item_id !== id) ?? [];
   }
 
   private line(book: Book): string {
@@ -78,12 +82,18 @@ export struct HomePage {
   @Builder
   heading() {
     Row({ space: 8 }) {
-      if (r.contentWidth >= 304 && (r.contentWidth >= 364 || r.prefs.font <= 105)) {
+      if (r.contentWidth >= (r.mayDownload ? 350 : 304) &&
+        (r.contentWidth >= (r.mayDownload ? 405 : 364) || r.prefs.font <= 105)) {
         logo({ p: r.p, size: r.contentWidth < 340 ? 28 : 35 })
       } else {
         Image($r('app.media.brand')).width(35).height(35)
       }
       Blank()
+      if (r.mayDownload) {
+        Stack() {
+          action({ icon: $r('app.media.ic_download'), label: '离线下载', color: r.p.primary, tap: () => r.go('downloads') })
+        }.width(47).height(47).attributeModifier(new Glass(r.p, 24))
+      }
       Stack({ alignContent: Alignment.TopEnd }) {
         Stack() {
           action({ icon: $r('app.media.ic_notifications'), label: '消息中心', color: r.p.primary, tap: () => r.go('messages') })
@@ -178,8 +188,11 @@ export struct HomePage {
         this.banner({ book: this.candidates()[0], resume: true })
       } else if (!r.connected) {
         hint({ title: '网络未连接', message: '联网后可查看书库和其他设备的收听记录。', icon: $r('app.media.ic_cloud_off') })
-      } else if (this.data.busy && !this.data.home) {
-        loading({ label: '正在读取书库' })
+      } else if (this.data.busy) {
+        Column() {
+          loading({ label: '正在读取书库' })
+        }.height(Math.max(151, this.bannerSize() + 34)).justifyContent(FlexAlign.Center).width('100%')
+          .attributeModifier(new Glass(r.p, 26))
       } else if (this.data.home?.recently_added?.length) {
         this.banner({ book: this.data.home!.recently_added[0], resume: false })
       }
@@ -212,11 +225,11 @@ export struct HomePage {
           strip({ books: this.data.home!.continue_series })
         }.margin({ top: 11 })
       }
-      if (r.connected && this.data.home?.counts && this.data.home!.counts.readable_items >= 0) {
+      if (r.connected && this.overview?.counts && this.overview!.counts.readable_items >= 0) {
         Row() {
-          this.count({ name: '馆藏', value: this.data.home!.counts.readable_items, tap: () => r.go('find') })
-          this.count({ name: '在听', value: this.data.home!.counts.in_progress_items, tap: () => r.select(3, 0) })
-          this.count({ name: '已听完', value: this.data.home!.counts.completed_items, tap: () => r.go('find', 'completed') })
+          this.count({ name: '馆藏', value: this.overview!.counts.readable_items, tap: () => r.go('find') })
+          this.count({ name: '在听', value: this.overview!.counts.in_progress_items, tap: () => r.select(3, 0) })
+          this.count({ name: '已听完', value: this.overview!.counts.completed_items, tap: () => r.go('find', 'completed') })
         }.width('100%').padding({ top: 13, bottom: 13 }).borderRadius(21)
           .backgroundColor(alpha(r.p.light, 0.75)).margin({ top: 18 })
       }
@@ -234,6 +247,11 @@ export struct HomePage {
           this.content()
         }.width('100%').height('100%').align(Alignment.Top).scrollBar(BarState.Off)
       }.layoutWeight(1).onRefreshing(() => {
+        if (r.localPaused && r.profile) {
+          r.askLocal(r.profile.origin);
+          this.pulling = false;
+          return;
+        }
         this.pulling = true;
         this.data.notifications();
         this.data.refreshHome().finally(() => { this.pulling = false; });

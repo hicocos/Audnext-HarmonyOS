@@ -15,6 +15,7 @@ async function readerSession(ctx, wire, user, password) {
   const {HarmonyOutput, players} = renderer(url => decode(url))
   const channels = []
   const db = new MemoryStore()
+  db.write('@device','settings','appearance',{updates:false})
   const native = arkts('platform/Database', {'./Network':network})
   const sdk = {
     '@kit.AbilityKit': {ConfigurationConstant:{ColorMode:{COLOR_MODE_DARK:2}}},
@@ -25,11 +26,11 @@ async function readerSession(ctx, wire, user, password) {
     '../platform/Database': {NativeServices:native.NativeServices, Database:{open:async()=>db}},
     '../platform/Network': network,
     '../platform/LocalNetwork': {},
-    '../platform/Storage': {AudioFiles:Disk,networkType:()=>wire.online?'wifi':'offline'},
+    '../platform/Storage': {AudioFiles:Disk,unmetered:()=>false,networkType:()=>wire.online?'wifi':'offline'},
     '../platform/Loopback': {Loopback:class {constructor(){const channel=bridge();channels.push(channel);return channel.loop}}},
     '../platform/HarmonyOutput': {HarmonyOutput},
     '../platform/SystemControls': {SystemControls:class {update(){} async close(){}}},
-    '../platform/Artwork': {Artworks:class {close(){}}},
+    '../platform/Artwork': {Artworks:class {async load(){} close(){}}},
     '../ui/Theme': {Palette:class {}, Preferences:class {
       speed=1; volume=100; fade=0; playback='auto'; back=15; forward=15; automatic=true
       effect='original'; skipSilence=false; systemEffects=false; preferLocal=true; wifiOnly=true

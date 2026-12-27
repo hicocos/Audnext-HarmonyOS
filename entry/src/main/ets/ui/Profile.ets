@@ -1,9 +1,10 @@
 import { VERSION } from '../core/Release';
+import { Download, humanBytes } from '../core/Downloads';
 import { Profile } from '../core/Models';
 import { r } from '../model/Reader';
 import { Artwork } from '../platform/Artwork';
 import { action, caption, Glass, glyph } from './Theme';
-import { navRow, reach, section } from './Common';
+import { navRow, reach, section, switchRow } from './Common';
 
 @Builder
 export function logoutButton() {
@@ -19,7 +20,24 @@ export struct ProfilePage {
   private ticket = 0;
 
   aboutToAppear(): void {
+    r.readNotifications();
     this.refresh();
+  }
+
+  @Computed
+  get syncStatus(): string {
+    const books = r.books;
+    if (books?.conflicts) return books.conflicts + ' 个冲突';
+    if (r.syncBusy) return '同步中';
+    const marks = books && books.marksSignal >= 0 ? books.notes.pending() : [];
+    if (marks.some(note => !!note.issue)) return '有待处理记录';
+    const count = r.pending + r.pendingSkips + marks.length;
+    return count ? count + ' 条待同步' : '查看状态';
+  }
+
+  @Computed
+  get savedSize(): string {
+    return humanBytes(r.copies.reduce((sum: number, row: Download) => sum + row.bytes, 0));
   }
 
   @Monitor('profile')
@@ -71,12 +89,12 @@ export struct ProfilePage {
             navRow({ icon: $r('app.media.ic_calendar_month'), name: '收听足迹', tap: () => r.go('journal'),
               detail: r.books?.dailyGoal ? '目标 ' + r.books.dailyGoal + ' 分钟' : '' })
             navRow({ icon: $r('app.media.ic_bookmarks'), name: '书签汇总', tap: () => r.go('marks') })
-            if (r.showDownloads) {
-              navRow({ icon: $r('app.media.ic_offline_pin'), name: r.mayDownload ? '离线下载' : '本机副本',
-                detail: r.copies.length + ' 本', tap: () => r.go('downloads') })
-            }
             navRow({ icon: $r('app.media.ic_sync'), name: '进度同步', tap: () => r.go('sync'),
-              detail: r.syncBusy ? '同步中' : r.pending > 0 ? r.pending + ' 条待同步' : '查看状态' })
+              detail: this.syncStatus })
+            if (r.showDownloads) {
+              navRow({ icon: r.mayDownload ? $r('app.media.ic_download') : $r('app.media.ic_offline_pin'),
+                name: r.mayDownload ? '离线下载' : '本机副本', detail: this.savedSize, tap: () => r.go('downloads') })
+            }
           }.width('100%').padding({ top: 12, bottom: 12, left: 8, right: 8 }).backgroundColor(r.p.card).borderRadius(21)
           section({ title: '账号与设备' })
           Column() {
@@ -92,9 +110,16 @@ export struct ProfilePage {
             navRow({ icon: $r('app.media.ic_tune'), name: '播放与外观', tap: () => r.go('settings') })
             navRow({ icon: $r('app.media.ic_notifications'), name: '消息中心', tap: () => r.go('messages'),
               detail: r.books?.inbox.unread ? r.books!.inbox.unread + ' 条未读' : '' })
+            navRow({ icon: $r('app.media.ic_notifications_active'), name: '通知设置', tap: () => r.notifications(),
+              detail: r.notificationsEnabled ? '已开启' : '已关闭' })
             navRow({ icon: $r('app.media.ic_feedback'), name: '意见反馈', tap: () => r.go('feedback') })
+          }.width('100%').padding(8).backgroundColor(r.p.card).borderRadius(21)
+          section({ title: '关于' })
+          Column() {
             navRow({ icon: $r('app.media.ic_info'), name: '关于 Audnext', tap: () => r.go('about'),
-              detail: r.release ? '新版本 ' + r.release : VERSION })
+              detail: r.release ? '新版本 ' + r.release : '版本 ' + VERSION })
+            switchRow({ title: '启动时检查更新', checked: r.prefs.updates,
+              toggle: (v: boolean) => r.settings(p => { p.updates = v; }) })
           }.width('100%').padding(8).backgroundColor(r.p.card).borderRadius(21)
           logoutButton()
         }.width('100%').padding({ left: 19, right: 19, bottom: reach() })

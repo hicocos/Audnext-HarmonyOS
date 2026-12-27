@@ -261,8 +261,9 @@ test('system back lets the active editor confirm discarded changes before leavin
   assert.equal(r.routes.length, 0)
 })
 
-test('automatic update checks are opt-in, throttled across launches and bypassed by manual checks', async () => {
+test('automatic update checks honor the switch, are throttled across launches and bypassed by manual checks', async () => {
   const db = new MemoryStore()
+  db.write('@device','settings','appearance',{updates:false})
   const api = fixture(() => response({tag_name:'0.1.0', prerelease:false, draft:false}))
   const launch = () => {
     const r = new Reader()
@@ -325,4 +326,44 @@ test('failed automatic checks count toward the cooldown but the reader can retry
   assert.match(r.updateStatus, /检查失败/)
   await r.check()
   assert.equal(api.requests.length, 2)
+})
+
+test('0.0.1 settings migrate once and subsequent sound, timer and shortcut choices stay with their own account',()=>{
+  const {migratePreferences,readPreferences,savePreferences}=require('../.cache/tests/Preferences')
+  const {ownerKey}=require('../.cache/tests/Models')
+  const db=new MemoryStore()
+  const ids=[profile,{...profile,origin:'https://other.example'}].map(p=>{
+    db.write('@device','profiles',ownerKey(p),p)
+    return ownerKey(p)
+  })
+  db.write('@device','settings','appearance',{effect:'clear',finishChapter:true,homeActions:['queue','marks'],updates:false})
+  migratePreferences(db)
+  const a=readPreferences(db,ids[0])
+  assert.deepEqual(a.homeActions,['marks'])
+  assert.ok(a.finishChapter && !a.updates)
+  savePreferences(db,ids[0],{...a,effect:'quiet',liquid:false,finishChapter:false})
+  migratePreferences(db)
+  const b=readPreferences(db,ids[1])
+  assert.ok(!b.liquid && b.finishChapter && b.effect==='clear')
+  assert.equal(readPreferences(db,ids[0]).effect,'quiet')
+  assert.equal(readPreferences(db,'new-user').effect,'original')
+})
+
+test('home previews isolate libraries, omit progress and permission fields and expire at twelve hours',()=>{
+  const {HomeCache}=require('../.cache/tests/HomeCache')
+  const db=new MemoryStore()
+  const cache=new HomeCache(profile,db)
+  const home={counts:{readable_items:42},recently_added:[{...book,card:{progress_ms:22222,has_audio:true}}],
+    continue_series:[book]}
+  const now=Date.now()
+  cache.write('one',home,now)
+  assert.equal(cache.read('two',now),undefined)
+  assert.equal(new HomeCache({...profile,userId:'another'},db).read('one',now),undefined)
+  const read=cache.read('one',now)
+  assert.equal(read.counts.readable_items,42)
+  assert.equal(read.recently_added[0].card.progress_ms,undefined)
+  assert.equal(read.recently_added[0].permissions,undefined)
+  assert.equal(read.recently_added[0].timeline,undefined)
+  assert.equal(read.continue_series.length,0)
+  assert.equal(cache.read('one',now+43200000),undefined)
 })

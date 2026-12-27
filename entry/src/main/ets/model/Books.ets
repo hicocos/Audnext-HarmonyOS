@@ -1,4 +1,5 @@
 import { i18n } from '@kit.LocalizationKit';
+import { HomeCache } from '../core/HomeCache';
 import { dateKey } from '../core/History';
 import { Listening } from '../core/Library';
 import { SubtitleStore } from '../core/TimedText';
@@ -25,6 +26,13 @@ export function timeZone(): string {
 @ObservedV2
 export class Books {
   @Trace home?: Home;
+  @Trace preview?: Home;
+  private cachedHome: HomeCache;
+  private loadedAt = 0;
+  private started = false;
+  private closed = false;
+  warm?: (path: string, large: boolean, prefetch: boolean) => void;
+  leadChanged?: (book: Book) => void;
   @Trace recent: Book[] = [];
   @Trace favoriteBooks: Book[] = [];
   @Trace collections: Collection[] = [];
@@ -75,6 +83,7 @@ export class Books {
 
   constructor(client: Client, profile: Profile, db: Store, journal: Journal) {
     this.api = client;
+    this.cachedHome = new HomeCache(profile, db);
     this.subtitles = new SubtitleStore(client.owner, db);
     this.subtitleLines = this.subtitles.total();
     this.notes = new Notes(client, db, new NativeServices());
@@ -158,6 +167,7 @@ export class Books {
   }
 
   async start(): Promise<void> {
+    this.started = true;
     this.refreshHome();
     this.notifications();
     if (!this.online()) return;
@@ -166,7 +176,9 @@ export class Books {
 
   async loadLibraries(): Promise<void> {
     try {
-      this.libraries = await libraries(this.api);
+      const list = await libraries(this.api);
+      if (this.closed) return;
+      this.libraries = list;
       if (this.library && !this.libraries.some((l: Library) => l.library_id === this.library)) this.setLibrary('');
     } catch {
       this.libraries = [];
@@ -179,46 +191,121 @@ export class Books {
     this.recent = [];
     this.picks = [];
     this.home = undefined;
+    this.preview = undefined;
+    this.loadedAt = 0;
     this.refreshHome();
     this.discover();
   }
 
-  async refreshHome(): Promise<void> {
+  close(keepPreview: boolean): void {
+    this.closed = true;
+    this.homeId++;
+    this.recentId++;
+    this.noticeId++;
+    this.discoverId++;
+    this.shelfId++;
+    this.listId++;
+    if (!keepPreview) this.cachedHome.clear();
+    this.notes.stop();
+  }
+
+  private warmCovers(books: Book[], large: boolean = false): void {
+    const paths = new Set<string>();
+    for (const b of books.slice(0, 4)) {
+      const path = b.cover?.url;
+      if (path && !paths.has(path)) {
+        paths.add(path);
+        this.warm?.(path, large && b === books[0], !large || b !== books[0]);
+      }
+    }
+  }
+
+  async refreshHome(force: boolean = true): Promise<void> {
+    if (this.closed) return;
+    const age = Date.now() - this.loadedAt;
+    if (!force && (!this.started || this.busy || (age >= 0 && age < 30000))) return;
     const id = ++this.homeId;
     const read = ++this.recentId;
-    this.refreshToday(true);
+    this.refreshToday(force);
     this.history = this.journal.history(48);
     if (!this.online()) {
+      this.preview = undefined;
       this.busy = false;
       this.error = '';
       return;
     }
     this.busy = true;
     this.error = '';
-    const url = 'me/library-home' + params({ 'library_id': this.library, 'recent_limit': '12' });
-    const recent = 'me/continue' + params({ 'library_id': this.library, 'limit': '30', 'preview': 'true' });
+    this.loadedAt = 0;
+    const library = this.library;
+    const url = 'me/library-home' + params({ 'library_id': library, 'recent_limit': '12' });
+    const recent = 'me/continue' + params({ 'library_id': library, 'limit': '12', 'preview': 'true' });
+    let denied = false;
+    const discard = (): void => {
+      denied = true;
+      this.home = undefined;
+      this.preview = undefined;
+      this.cachedHome.clear();
+    };
     const card = this.api.get<Home>(url).then((home: Home) => {
-      if (id === this.homeId) this.home = home;
+      if (id !== this.homeId || denied) return;
+      if (!Array.isArray(home.recently_added) || !home.counts) throw new Error('站点首页信息不完整');
+      this.home = home;
+      this.preview = undefined;
+      this.warmCovers(home.recently_added);
+      this.cachedHome.write(library, home);
     }).catch(async (e: Error) => {
-      if (id !== this.homeId) return;
-      if (e instanceof ApiError && [403, 401].includes(e.status)) this.home = undefined;
+      if (id !== this.homeId || denied) return;
+      if (e instanceof ApiError && [401, 403, 410].includes(e.status)) {
+        discard();
+        this.error = explain(e);
+        return;
+      }
+      if (!(e instanceof ApiError && [400, 404, 405, 501].includes(e.status))) {
+        this.error = explain(e);
+        return;
+      }
       try {
-        const page = await this.api.get<Page<Book>>(catalog({ library: this.library, limit: 12, audio: true }));
-        if (id === this.homeId) this.home = { recently_added: page.items, continue_series: [],
-          counts: { readable_items: -1, in_progress_items: -1, completed_items: -1 } };
-      } catch {
-        if (id === this.homeId) this.error = explain(e);
+        const page = await this.api.get<Page<Book>>(catalog({ library, limit: 12, audio: true }));
+        if (id === this.homeId && !denied) {
+          this.home = { recently_added: page.items, continue_series: [],
+            counts: { readable_items: -1, in_progress_items: -1, completed_items: -1 } };
+          this.preview = undefined;
+          this.warmCovers(page.items);
+        }
+      } catch (failure) {
+        if (id !== this.homeId) return;
+        if (failure instanceof ApiError && [401, 403, 410].includes(failure.status)) discard();
+        this.error = explain(failure as Error);
       }
     });
     const listening = this.api.get<Page<Entry>>(recent).then((page: Page<Entry>) => {
-      if (read === this.recentId) this.recent = page.items.map((entry: Entry) => entryBook(entry));
+      if (read !== this.recentId || denied) return;
+      this.recent = page.items.map((entry: Entry) => entryBook(entry));
+      this.warmCovers(this.recent, true);
     }).catch((e: Error) => {
       if (read !== this.recentId) return;
-      if (e instanceof ApiError && [403, 401].includes(e.status)) this.recent = [];
+      if (e instanceof ApiError && [403, 401, 410].includes(e.status)) {
+        discard();
+        this.recent = [];
+      }
       this.error = explain(e);
     });
+    if (!this.home && !this.preview) {
+      this.preview = this.cachedHome.read(library);
+      if (this.preview) this.warmCovers(this.preview.recently_added);
+    }
     await Promise.all([card, listening]);
-    if (id === this.homeId) this.busy = false;
+    if (id !== this.homeId) return;
+    this.busy = false;
+    if (denied) {
+      this.recent = [];
+      return;
+    }
+    if (!this.error) this.loadedAt = Date.now();
+    const lead = this.recent[0] ?? this.home?.recently_added?.find((b: Book) => b.card?.has_audio !== false &&
+      (!b.availability || b.availability === 'available'));
+    if (lead && this.online() && !this.error) this.leadChanged?.(lead);
   }
 
   async moreRecent(): Promise<void> {

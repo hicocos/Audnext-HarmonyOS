@@ -10,12 +10,13 @@ import { offlineTitles } from '../core/Orders';
 import { FavoriteState, TrackFavorites } from '../core/TrackFavorites';
 import { canDownload, DownloadGrant, permitted } from '../core/Library';
 import { Cancellation } from '../core/Cancel';
-import { AudioFiles, networkType } from '../platform/Storage';
+import { AudioFiles, networkType, unmetered } from '../platform/Storage';
 import { cachedRelease, canRemind, checkDue, checkRelease, snooze, UpdateSchedule } from '../core/Release';
 import { common, ConfigurationConstant } from '@kit.AbilityKit';
-import { deviceInfo } from '@kit.BasicServicesKit';
+import { deviceInfo, settings } from '@kit.BasicServicesKit';
 import { display, window } from '@kit.ArkUI';
 import { scanBarcode, scanCore } from '@kit.ScanKit';
+import { notificationManager } from '@kit.NotificationKit';
 import { Book, Profile, Site, ownerKey, Point, Bookmark } from '../core/Models';
 import { ApiError, CaptchaProof, Client, explain, originOf, PublicSite, safeId } from '../core/Site';
 import { Player, NowPlaying, emptyPlayer, QueueItem } from '../core/Player';
@@ -29,7 +30,8 @@ import { HarmonyOutput } from '../platform/HarmonyOutput';
 import { rateAllowed } from '../core/AudioSettings';
 import { SystemControls } from '../platform/SystemControls';
 import { Loopback } from '../platform/Loopback';
-import { Palette, Preferences } from '../ui/Theme';
+import { Palette } from '../ui/Theme';
+import { Preferences, readPreferences, savePreferences, migratePreferences } from '../core/Preferences';
 import { Books } from './Books';
 
 export class Route {
@@ -107,6 +109,8 @@ export class Reader {
   skips?: SkipStore;
   @Trace seconds: number = 0;
   @Trace checking: boolean = false;
+  @Trace notificationsEnabled: boolean = false;
+  private notificationDialog = false;
   @Trace updateStatus: string = '';
   @Trace release: string = '';
   private updates: UpdateSchedule = {};
@@ -133,6 +137,7 @@ export class Reader {
   private notice: number = -1;
   private routeId = 0;
   private systemDark: boolean = false;
+  private systemMotion: boolean = true;
   private mainWindow?: window.Window;
   @Trace closing: boolean = false;
   private identityRead = 0;
@@ -164,6 +169,8 @@ export class Reader {
         return;
       }
       this.db = db;
+      migratePreferences(db);
+      this.readNotifications();
       this.readPrefs();
       this.readProfiles();
       const active = this.db.read<string>(DEVICE, 'settings', 'active');
@@ -189,6 +196,35 @@ export class Reader {
       this.db?.write(DEVICE, 'settings', 'updates', this.updates);
     } catch {
       this.message('未能保存更新提醒设置');
+    }
+  }
+
+  readNotifications(): void {
+    try {
+      this.notificationsEnabled = canIUse('SystemCapability.Notification.Notification') &&
+        notificationManager.isNotificationEnabledSync();
+    } catch { this.notificationsEnabled = false; }
+  }
+
+  async notifications(automatic: boolean = false): Promise<void> {
+    const context = this.context;
+    if (!context || !this.visible || this.notificationDialog) return;
+    this.readNotifications();
+    this.notificationDialog = true;
+    try {
+      const asked = !!this.db?.read<boolean>(DEVICE, 'settings', 'askedNotifications');
+      if (automatic && (this.notificationsEnabled || asked)) return;
+      if (!automatic && deviceInfo.sdkApiVersion >= 13 && canIUse('SystemCapability.Notification.NotificationSettings')) {
+        await notificationManager.openNotificationSettings(context);
+      } else if (!this.notificationsEnabled && canIUse('SystemCapability.Notification.Notification')) {
+        this.db?.write(DEVICE, 'settings', 'askedNotifications', true);
+        await notificationManager.requestEnableNotification(context);
+      } else if (!automatic) this.message('请在系统设置的通知管理中选择 Audnext');
+    } catch {
+      if (!automatic) this.message('请在系统设置的通知管理中选择 Audnext');
+    } finally {
+      this.notificationDialog = false;
+      this.readNotifications();
     }
   }
 
@@ -263,9 +299,23 @@ export class Reader {
     }
   }
 
+  private readMotion(): void {
+    const context = this.context;
+    if (!context) return;
+    try {
+      const scale = settings.getValueSync(context, settings.display.TRANSITION_ANIMATION_SCALE, '1');
+      const windows = settings.getValueSync(context, settings.display.WINDOW_ANIMATION_SCALE, '1');
+      this.systemMotion = Number(scale) !== 0 && Number(windows) !== 0;
+    } catch { this.systemMotion = true; }
+  }
+
   private appearance(): void {
     this.p = new Palette(this.prefs, this.systemDark, false, this.systemColor);
     this.pp = new Palette(this.prefs, this.systemDark, true, this.systemColor);
+    if (!this.systemMotion) {
+      this.p.move = false;
+      this.pp.move = false;
+    }
     this.bars();
   }
 
@@ -280,20 +330,11 @@ export class Reader {
   }
 
   private readPrefs(): void {
-    const stored = this.db?.read<Preferences>(DEVICE, 'settings', 'appearance');
-    this.prefs = stored ?? new Preferences();
+    this.readMotion();
+    this.prefs = readPreferences(this.db, this.client?.owner);
     this.updates = this.db?.read<UpdateSchedule>(DEVICE, 'settings', 'updates') ?? {};
     this.release = cachedRelease(this.updates, Date.now());
     this.updateStatus = this.release ? '可更新至 ' + this.release : '';
-    this.prefs.rewind ??= 0;
-    this.prefs.fade ??= 0;
-    this.prefs.lastTimer ??= 30;
-    this.prefs.finishChapter ??= false;
-    this.prefs.repeatCount ??= 3;
-    this.prefs.effect ??= 'original';
-    this.prefs.skipSilence ??= false;
-    this.prefs.sidePlayer ??= true;
-    this.prefs.mixAudio ??= false;
     if (!rateAllowed(this.prefs.speed)) this.prefs.speed = 1;
     this.scale();
     this.appearance();
@@ -322,7 +363,7 @@ export class Reader {
   settings(change: (p: Preferences) => void): void {
     const prefs = JSON.parse(JSON.stringify(this.prefs)) as Preferences;
     change(prefs);
-    this.db?.write(DEVICE, 'settings', 'appearance', prefs);
+    if (this.db) savePreferences(this.db, this.client?.owner, prefs);
     const resize = prefs.font !== this.prefs.font;
     this.prefs = prefs;
     if (resize) this.scale();
@@ -530,6 +571,7 @@ export class Reader {
       if (lifecycle !== this.lifecycle) throw new Error('请重新登录');
       const profile = await api.profile(site);
       if (lifecycle !== this.lifecycle || this.closing || this.client) throw new Error('账号已切换，请重新登录');
+      this.db.removeBox(api.owner, 'homePreview');
       this.attach(api, profile);
     } catch (e) {
       await api?.disconnect(true).catch(() => {});
@@ -544,6 +586,7 @@ export class Reader {
     this.remember(profile);
     this.profile = profile;
     this.client = client;
+    this.readPrefs();
     this.loginOrigin = '';
     this.loginName = '';
     this.loginError = '';
@@ -608,7 +651,17 @@ export class Reader {
     this.sync = sync;
     this.journal = journal;
     const books = new Books(client, profile, this.db, journal);
-    books.online = () => this.connected;
+    books.online = () => this.connected && this.client === client && !this.closing;
+    books.warm = (path: string, large: boolean, prefetch: boolean) => {
+      if (this.art && this.client === client && this.visible && this.connected && (!prefetch || unmetered())) {
+        this.art.load(path, large).catch(() => {});
+      }
+    };
+    books.leadChanged = (book: Book) => {
+      if (!this.visible || this.client !== client || this.profile?.site.web_download === false ||
+        this.profile?.site.maintenance || this.latestGrant.has(book.item_id) || this.grants.has(book.item_id)) return;
+      this.detail(book.item_id).catch(() => {});
+    };
     books.downloads = downloads;
     this.books = books;
     if (this.connected) books.notes.flush().catch(() => {});
@@ -633,6 +686,7 @@ export class Reader {
       if (this.audio.book?.item_id !== state.book?.item_id) {
         this.individualSpeed = state.book ? this.savedSpeed(state.book.item_id) : undefined;
       }
+      if (state.playing && !this.audio.playing) this.notifications(true);
       this.audio = state;
       this.followTrack();
     };
@@ -749,6 +803,7 @@ export class Reader {
       if (this.client?.owner === key) await this.leave(true);
       await this.vault.remove(key);
       this.db?.remove(DEVICE, 'profiles', key);
+      this.db?.removeBox(key, 'homePreview');
       this.readProfiles();
       if (localHttp(profile.origin) && !this.profiles.some((p: Profile) => p.origin === profile.origin)) {
         this.enableLocal().access.revoke(profile.origin);
@@ -856,10 +911,11 @@ export class Reader {
       this.journal = undefined;
       this.art?.close();
       this.art = undefined;
-      this.books?.notes.stop();
+      this.books?.close(keepActive);
       this.books = undefined;
       this.client = undefined;
       this.profile = undefined;
+      if (!keepActive && this.context) this.readPrefs();
       this.audio = emptyPlayer();
       this.individualSpeed = undefined;
       this.sleepRecord = undefined;
@@ -916,6 +972,10 @@ export class Reader {
   resume(): void {
     if (this.foreground) return;
     this.foreground = true;
+    const moving = this.systemMotion;
+    this.readNotifications();
+    this.readMotion();
+    if (moving !== this.systemMotion) this.appearance();
     this.localNetwork?.refresh();
     this.connected = this.stationNetwork() !== 'offline';
     this.lastNetworkCheck = Date.now();

@@ -2,6 +2,14 @@ import { fileIo as fs, hash, statfs } from '@kit.CoreFileKit';
 import { connection } from '@kit.NetworkKit';
 import { Disk } from '../core/Downloads';
 
+export function unmetered(): boolean {
+  try {
+    return connection.hasDefaultNetSync() && !connection.isDefaultNetMeteredSync();
+  } catch {
+    return false;
+  }
+}
+
 export function networkType(): 'offline' | 'metered' | 'wifi' {
   try {
     if (!connection.hasDefaultNetSync()) return 'offline';

@@ -1,3 +1,4 @@
+import { Preferences } from '../core/Preferences';
 
 import { adaptiveColor } from '../core/Colors';
 
@@ -32,44 +33,6 @@ interface PillArgs {
   p: Palette;
   tap: () => void;
 }
-export class Preferences {
-  homeActions?: string[];
-  sidePlayer: boolean = true;
-  liquid: boolean = true;
-  mode: number = 0;
-  accent: number = 0;
-  black: boolean = false;
-  solid: boolean = false;
-  reduce: boolean = false;
-  bedtime: boolean = false;
-  back: number = 15;
-  forward: number = 15;
-  speed: number = 1;
-  rewind: number = 0;
-  fade: number = 0;
-  finishChapter: boolean = false;
-  lastTimer: number = 30;
-  repeatCount: number = 3;
-  playback: string = 'auto';
-  grid: boolean = true;
-  systemEffects: boolean = false;
-  effect: string = 'original';
-  skipSilence: boolean = false;
-  volume: number = 100;
-  remaining: boolean = true;
-  recent: boolean = false;
-  gestures: boolean = true;
-  font: number = 0;
-  automatic: boolean = true;
-  mixAudio: boolean = false;
-  awake: boolean = false;
-  captionSize: number = 21;
-  updates: boolean = false;
-  preferLocal: boolean = true;
-  wifiOnly: boolean = true;
-  downloadSort: number = 0;
-}
-
 export const swatches: string[] = ['#00695C', '#175E95', '#6950A3', '#944927'];
 const moonlight: string[] = ['#83DCC6', '#92CAFF', '#CDBAFF', '#FFB58F'];
 export const accents: string[] = ['松绿', '海蓝', '紫藤', '秋枫', '系统'];
