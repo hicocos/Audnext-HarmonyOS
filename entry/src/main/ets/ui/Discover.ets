@@ -28,17 +28,29 @@ struct Spotlight {
   @Param many: boolean = false;
   @Param offline: boolean = false;
   @Local ink: string = '';
+  private rings = new CanvasRenderingContext2D(new RenderingContextSettings(true));
+
+  private paint(): void {
+    const ctx = this.rings;
+    if (!ctx.width || !ctx.height) return;
+    ctx.clearRect(0, 0, ctx.width, ctx.height);
+    ctx.lineWidth = 0.8;
+    ctx.strokeStyle = '#15FFFFFF';
+    for (let i = 0; i < 8; i++) {
+      ctx.beginPath();
+      ctx.arc(ctx.width - this.side / 2 - 20, ctx.height / 2 + 37, this.side / 2 + i * 23.5, 0, 2 * Math.PI);
+      ctx.stroke();
+    }
+  }
+
   private get side(): number {
     return Math.max(76, Math.min(174, (r.contentWidth - 38) * (r.contentWidth < 368 ? 0.29 : 0.34)));
   }
 
   build() {
     Stack({ alignContent: Alignment.End }) {
-      ForEach([0, 1, 2, 3, 4, 5, 6, 7], (i: number) => {
-        Circle().width(this.side + i * 47).height(this.side + i * 47)
-          .fill(Color.Transparent).stroke('#15FFFFFF').strokeWidth(0.8)
-          .translate({ x: i * 23.5 - 20, y: 37 })
-      }, (i: number) => String(i))
+      Canvas(this.rings).width('100%').height('100%').onReady(() => this.paint()).onAreaChange(() => this.paint())
+        .accessibilityLevel('no').hitTestBehavior(HitTestMode.None)
       Row({ space: 12 }) {
         Column() {
           Row({ space: 6 }) {
@@ -104,8 +116,14 @@ class RecommendationCards implements IDataSource {
   }
 
   change(items: Book[]): void {
+    const first = this.items.length;
+    const append = first > 0 && items.length >= first &&
+      this.items.every((book: Book, i: number) => items[i] === book);
+    if (append && items.length === first) return;
     this.items = items;
-    this.listeners.forEach((value: DataChangeListener) => value.onDataReloaded());
+    const operation: DataOperation = append ?
+      { type: DataOperationType.ADD, index: first, count: items.length - first } : { type: DataOperationType.RELOAD };
+    this.listeners.forEach((value: DataChangeListener) => value.onDatasetChange([operation]));
   }
 }
 
@@ -154,6 +172,13 @@ export struct DiscoverPage {
     if (next.strip.length !== this.suggested.length ||
       next.strip.some((book: Book, i: number) => book !== this.suggested[i])) this.suggested = next.strip;
     this.selected(Math.max(index, 0));
+  }
+
+  private warm(index: number, target: number): void {
+    if (!this.online || this.data !== r.books || target === index || r.tab !== 1) return;
+    const next = target + Math.sign(target - index);
+    const path = this.source.items[next]?.cover?.url;
+    if (path) this.data.warm?.(path, false, true);
   }
 
   private selected(index: number): void {
@@ -234,6 +259,7 @@ export struct DiscoverPage {
                 }, (book: Book) => book.item_id + '/' + (book.media_version_id ?? ''))
               }.width('100%').height(r.contentWidth > 600 ? 226 : 192).loop(false).index(this.slot)
                 .indicator(false).itemSpace(8).duration(r.p.move ? 320 : 0).cachedCount(1)
+                .onAnimationStart((i: number, target: number) => this.warm(i, target))
                 .onChange((i: number) => this.selected(i))
                 .onContentDidScroll((selected: number, i: number, position: number) => {
                   if (r.p.move && selected === i && Number.isFinite(position)) {
