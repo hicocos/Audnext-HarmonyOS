@@ -28,6 +28,25 @@ interface CountArgs {
 export struct HomePage {
   @Param @Require data: Books;
   @Local pulling: boolean = false;
+  @Local featuredIndex: number = 0;
+
+  @Computed
+  get lead(): string {
+    return [this.data.library, this.candidates[0]?.item_id ?? '', this.offline, r.p.clear].join('/');
+  }
+
+  @Monitor('lead')
+  resetCarousel(): void { this.featuredIndex = 0; }
+
+  @Computed
+  get featured(): string | undefined {
+    return this.candidates[this.featuredIndex]?.item_id ?? this.candidates[0]?.item_id ?? this.highlight?.item_id;
+  }
+
+  @Computed
+  get otherBooks(): Book[] {
+    return this.candidates.filter((book: Book) => book.item_id !== this.featured).slice(0, 3);
+  }
 
   aboutToAppear(): void {
     this.data.refreshToday();
@@ -86,7 +105,7 @@ export struct HomePage {
 
   private added(): Book[] {
     if (this.offline) return [];
-    const id = this.candidates[0]?.item_id ?? this.highlight?.item_id;
+    const id = this.featured;
     return this.overview?.recently_added?.filter((v: Book) => v.item_id !== id && (!r.beside || r.audio.book?.item_id !== v.item_id)) ?? [];
   }
 
@@ -207,7 +226,8 @@ export struct HomePage {
       }
       if (this.candidates.length) {
         if (r.p.clear) {
-          ContinueCarousel({ books: this.candidates.slice(0, this.offline ? 1 : 12) })
+          ContinueCarousel({ books: this.candidates.slice(0, this.offline ? 1 : 12),
+            settled: (index: number) => { this.featuredIndex = index; } })
         } else { this.banner({ book: this.candidates[0], resume: true }) }
       } else if (this.offline && !this.localBooks.length) {
         hint({ title: '网络未连接', message: '联网后可查看书库和其他设备的收听记录。', icon: $r('app.media.ic_cloud_off') })
@@ -240,7 +260,7 @@ export struct HomePage {
       if (this.candidates.length > 1 && !this.offline) {
         Column() {
           section({ title: '最近收听', label: '全部在听', more: () => r.select(3, 0) })
-          ForEach(this.candidates.slice(1, 4), (book: Book) => {
+          ForEach(this.otherBooks, (book: Book) => {
             BookRow({ book: book })
           }, (book: Book) => book.item_id)
         }.margin({ top: 13 })

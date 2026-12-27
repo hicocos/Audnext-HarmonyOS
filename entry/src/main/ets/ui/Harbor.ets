@@ -136,6 +136,7 @@ struct HarborBanner {
 @ComponentV2
 export struct ContinueCarousel {
   @Param @Require books: Book[];
+  @Event settled: (index: number) => void = () => {};
   @Param resume: boolean = true;
   @Local index: number = 0;
   @Local measured: number = 0;
@@ -174,6 +175,7 @@ export struct ContinueCarousel {
     if (this.books.length < 2) return;
     const target = (this.index + 1) % this.books.length;
     this.controller.changeIndex(target, r.p.move && target !== 0);
+    if (!r.p.move || !target) this.settled(target);
   }
 
   build() {
@@ -184,7 +186,12 @@ export struct ContinueCarousel {
         }, (book: Book) => book.item_id + '/' + book.media_version_id + '/' + book.title + '/' + (book.card?.progress_ms ?? 0))
       }.width('100%').height(this.metrics.height).index(Math.min(this.index, Math.max(0, this.books.length - 1)))
         .loop(false).indicator(false).disableSwipe(this.books.length < 2).itemSpace(12).cachedCount(1)
-        .duration(r.p.move ? 310 : 0).onChange((index: number) => { this.index = index; })
+        .duration(r.p.move ? 310 : 0).onChange((index: number) => {
+          this.index = index;
+          if (!r.p.move) this.settled(index);
+        }).onAnimationEnd((index: number) => {
+          if (index >= 0 && index < this.books.length) this.settled(index);
+        })
       if (this.metrics.showBadge) {
         Stack() {
           Row({ space: 3 }) {
