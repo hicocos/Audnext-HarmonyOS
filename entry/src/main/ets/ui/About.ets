@@ -111,7 +111,7 @@ export function aboutDialog() {
     changeLog()
   } else if (r.panel === 'licenses') {
     ReaderSheet({ title: '开源许可' }) {
-      topic('Audnext HarmonyOS', '本客户端采用 GNU Affero General Public License v3.0。界面使用 Audnext 安卓客户端的品牌和美术资源。')
+      topic('Audnext HarmonyOS', '本客户端采用 GNU Affero General Public License v3.0。应用品牌与安卓端一致，海湾和潮汐插画来自 Audnext 桌面端 0.3。')
       link({ label: '查看 AGPL-3.0 全文', tap: () => visit(PROJECT + '/blob/main/LICENSE') })
       topic('Kubai Icons', '图标由 Kubai Icons 绘制，© 2026 Kubai087。')
       link({ label: '查看图标许可', tap: () => visit(PROJECT + '/blob/main/entry/src/main/resources/rawfile/kubai-icons.txt') })
@@ -122,10 +122,12 @@ export function aboutDialog() {
     }
   } else if (r.panel === 'privacy') {
     ReaderSheet({ title: '隐私说明' }) {
-      topic('站点与账号', '账号、书架、播放位置、实际听时、书签和主动发送的反馈由你连接的站点处理。密码仅用于所选站点的账号操作，登录凭据保存在系统安全存储中。')
+      topic('站点与账号', '账号、书架、播放位置、实际听时、书签和主动发送的反馈由你连接的站点处理。密码仅用于所选站点的账号操作，登录凭据保存在系统安全存储中。导入的 CA 只用于所选 HTTPS 站点，不改变系统信任设置。')
       topic('局域网 HTTP', '手动确认后才允许通过指定网络连接私有 IP。密码、登录凭据和书籍内容都可能被同网人员看到。可在「服务器与账号」暂停连接。')
       topic('保存在设备上', '本机按站点、账号和设备区分收听记录。退出后会移除登录凭据，尚未确认的进度仍保留在本机。删除应用数据也会删除这些记录。')
-      topic('其他服务', '站点要求人机验证时会加载极验。手动或开启启动检查时，应用向 GitHub 请求公开版本信息。下载更新时会访问 GitHub 文件服务，不携带站点凭据。')
+      topic('书库缓存与导出', '最近入库、书库统计和部分封面会缓存在本机的加密数据库中。可在应用设置的网络栏目清除封面。导出的笔记和个人记录是明文文件，请妥善保管。')
+      topic('播放显示', '音量光效只读取当前播放器的输出幅度，不使用麦克风。系统播控和桌面卡片可显示书名与封面，应用设置的工具栏目可隐藏桌面卡片内容。')
+      topic('其他服务', '站点要求人机验证时会加载极验。新安装默认开启启动检查，可随时关闭。手动或开启启动检查时，应用向 GitHub 请求公开版本信息。下载更新时会访问 GitHub 文件服务，不携带站点凭据。')
       link({ label: '详细说明', tap: () => visit(PROJECT + '/blob/main/PRIVACY.md') })
     }
   }
