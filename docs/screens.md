@@ -1,40 +1,57 @@
-# 界面预览
+# 鸿蒙端 0.0.2 界面预览
 
-以下图片由 HarmonyOS SDK 的 ArkUI Previewer 渲染。账号、站点、书目和字幕均为演示数据，只用于预览。安装后需要连接自己的站点。
+以下界面来自 HarmonyOS SDK 的 ArkUI Previewer。站点、账号、书目、示例封面、字幕、收听时长和播放状态均用于演示。预览时在独立工程副本提供示例数据，发行包中没有示例账号、音频或书库。不同设备的字体、模糊效果和系统安全区可能有差别。
 
-## 在手机上找书
+## 连接站点
 
-| 连接站点 | 首页 | 发现 |
+扫码和省略协议时使用 HTTPS。连接局域网 HTTP 站点需要手动输入私有 IP 和端口，阅读明文风险后确认。网络授权暂停时可从账号页重新确认。
+
+| 登录 | 局域网 HTTP 风险提示 | 连接暂停后 |
 | --- | --- | --- |
-| ![连接站点](screenshots/login.jpg) | ![首页](screenshots/home.jpg) | ![发现](screenshots/discover.jpg) |
+| ![海湾登录页](screenshots/login.jpg) | ![核对站点和风险](screenshots/http.jpg) | ![未加密标识及确认连接入口](screenshots/resume-http.jpg) |
 
-| 找书 | 专辑详情 | 书架 |
+## 找书和整理书架
+
+| 首页 | 发现 | 找书 |
 | --- | --- | --- |
-| ![找书](screenshots/find.jpg) | ![专辑详情](screenshots/detail.jpg) | ![书架](screenshots/shelf.jpg) |
+| ![首页续听横幅](screenshots/home.jpg) | ![随心听](screenshots/discover.jpg) | ![找书排序和分页](screenshots/find.jpg) |
 
-## 播放与跟读
-
-| 播放器 | 字幕跟读 | 片段复听 |
+| 专辑 | 书架 | 书单选集 |
 | --- | --- | --- |
-| ![播放器](screenshots/player.jpg) | ![字幕跟读](screenshots/captions.jpg) | ![片段复听](screenshots/play-repeat.jpg) |
+| ![专辑详情](screenshots/detail.jpg) | ![书架在听](screenshots/shelf.jpg) | ![从书库挑选整本或单集](screenshots/collection.jpg) |
 
-| 本地音效 | 我的 | 应用设置 |
+## 收听和记录
+
+| 播放器 | 音效 | 睡眠定时 |
 | --- | --- | --- |
-| ![音效](screenshots/play-sound.jpg) | ![我的](screenshots/profile.jpg) | ![应用设置](screenshots/settings.jpg) |
+| ![播放器与六个工具](screenshots/player.jpg) | ![清澈人声和快节奏](screenshots/play-sound.jpg) | ![按分钟定时与播完本章](screenshots/timer.jpg) |
 
-## 夜间收听
+| 字幕跟读 | 片段复听 | 导出笔记 |
+| --- | --- | --- |
+| ![字幕跟读](screenshots/captions.jpg) | ![复听起点与终点](screenshots/play-repeat.jpg) | ![选择要导出的笔记](screenshots/notes.jpg) |
 
-<p align="center">
-  <img src="screenshots/home-dark.jpg" width="36%" alt="深色首页">
-  <img src="screenshots/player-dark.jpg" width="36%" alt="深色播放器">
-</p>
+| 收听足迹 | 消息中心 | 我的 |
+| --- | --- | --- |
+| ![近七天和近三十天](screenshots/journal.jpg) | ![站内消息和公告](screenshots/messages.jpg) | ![个人设置入口](screenshots/profile.jpg) |
 
-## 宽屏布局
+## 外观与更新
 
-窗口足够宽时，右侧播放器可以留在屏幕上。左侧可以继续浏览书库、搜索书目。侧边播放器可在设置中关闭。
+| 外观 | 深色首页 | 深色播放器 |
+| --- | --- | --- |
+| ![玻璃预览和声音光效](screenshots/settings.jpg) | ![深色续听横幅](screenshots/home-dark.jpg) | ![暗色播放器](screenshots/player-dark.jpg) |
+
+「关于 Audnext → 更新日志」可离线查看本客户端的历次版本。点版本标题可打开对应的 GitHub 发行页。
+
+<p align="center"><img src="screenshots/changelog.jpg" width="34%" alt="离线更新日志"></p>
+
+## 宽屏
+
+![宽屏登录](screenshots/login-wide.jpg)
+
+窗口足够宽时，播放器可以留在右侧。左侧可以浏览首页和找书。可在应用设置中关闭宽屏侧边播放器。
 
 ![首页与侧边播放器](screenshots/beside.jpg)
 
 ![找书与侧边播放器](screenshots/beside-list.jpg)
 
-[返回首页](../README.md)
+[安卓更新日志逐条对照](android-parity.md) · [返回首页](../README.md)
