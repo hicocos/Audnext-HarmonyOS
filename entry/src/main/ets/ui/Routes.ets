@@ -71,7 +71,7 @@ export struct RoutePage {
         } else if (this.route.name === 'downloads' && r.books) {
           DownloadCenter()
         } else if ((this.route.name === 'collection' || this.route.name === 'audioFavorites') && r.books) {
-          CollectionPage({ data: r.books, route: this.route })
+          CollectionPage({ data: r.books, route: this.route, generation: r.foregroundId })
         } else {
           header({ title: this.route.label || 'Audnext' })
           hint({ title: '页面已失效', message: '请返回后重新打开，或检查当前登录账号。' })

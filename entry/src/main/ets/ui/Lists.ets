@@ -12,6 +12,8 @@ import { action, caption, glyph, Glass, pill } from './Theme';
 import { backTitle, BookRow, failure, header, hint, link, loading, navRow, reach } from './Common';
 import { ConfirmSheet, ReaderSheet } from './Drawer';
 import { AudioFavorites } from './Shelf';
+import { DownloadPicker } from './DownloadPicker';
+import { albumIds } from '../core/Downloads';
 
 function asEntry(book: Book, track?: Track): Entry {
   return { item_id: book.item_id, title: book.title, track: track, media_version_id: book.media_version_id };
@@ -502,6 +504,7 @@ struct ListEditor {
 export struct CollectionPage {
   @Param @Require route: Route;
   @Param @Require data: Books;
+  @Param generation: number = 0;
   @Local list?: Collection;
   @Local items: Entry[] = [];
   @Local busy: boolean = false;
@@ -511,6 +514,25 @@ export struct CollectionPage {
 
   aboutToAppear(): void {
     if (this.route.name === 'collection') this.load();
+  }
+
+  aboutToDisappear(): void { this.ticket++; }
+
+  @Computed
+  get candidates(): string[] { return albumIds(this.items, r.copies); }
+
+  @Computed
+  get canBatch(): boolean {
+    return r.mayDownload && this.candidates.some((id: string) => r.grants.has(id));
+  }
+
+  @Monitor('generation')
+  probe(): void {
+    const item = albumIds(this.items, r.copies)[0];
+    if (item && r.books === this.data && r.connected && r.visible && r.profile?.site.web_download !== false &&
+      !r.profile?.site.maintenance && r.panel !== 'batchDownload') {
+      r.detail(item).catch(() => {});
+    }
   }
 
   @Monitor('data.collections')
@@ -529,6 +551,7 @@ export struct CollectionPage {
       this.list = list;
       this.items = list.items ?? [];
       this.source.reset(this.items.map((_e: Entry, i: number) => i));
+      this.probe();
     } catch (e) {
       if (id === this.ticket) this.issue = explain(e as Error);
     } finally {
@@ -573,6 +596,10 @@ export struct CollectionPage {
       Row() {
         backTitle({ title: this.list?.name ?? this.route.label })
         if (this.list && !this.issue) {
+          if (this.canBatch) {
+            action({ icon: $r('app.media.ic_download'), label: '批量下载', color: r.p.ink,
+              tap: () => { r.panel = 'batchDownload'; } })
+          }
           action({ icon: $r('app.media.ic_add'), label: '批量添加书籍', color: r.p.ink, tap: () => { r.panel = 'addItems'; } })
           action({ icon: $r('app.media.ic_edit'), label: '编辑书单', color: r.p.ink, tap: () => { r.panel = 'editList'; } })
         }
@@ -624,6 +651,8 @@ export struct CollectionPage {
             AddItems({ data: this.data, list: this.list, done: () => this.done() })
           } else if (r.panel === 'editList') {
             ListEditor({ data: this.data, list: this.list, done: () => this.done() })
+          } else if (r.panel === 'batchDownload') {
+            DownloadPicker({ list: this.list, generation: r.foregroundId })
           }
         }
       }.width('100%').height('100%')

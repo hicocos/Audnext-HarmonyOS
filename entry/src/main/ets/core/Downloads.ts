@@ -1,7 +1,7 @@
 import { Cancellation } from './Cancel';
-import { Book, MediaResource, Progress, Session, Site, Timeline } from './Models';
+import { Book, Entry, MediaResource, Progress, Session, Site, Timeline } from './Models';
 import { ApiError, Client, explain, mediaPath, NetworkError, safeId } from './Site';
-import { canDownload } from './Library';
+import { canDownload, DownloadGrant, permitted } from './Library';
 import { validateChunk } from './Media';
 import { PlaybackApi, MediaWindow } from './Playback';
 import { Services, Store } from './Store';
@@ -116,6 +116,46 @@ export function compatible(a: Manifest, b: Manifest): boolean {
 export function validCopy(value: Download, now: number = Date.now()): boolean {
   return value.status === 'ready' && value.total > 0 && value.bytes === value.total && value.done === value.count &&
     value.count > 0 && value.checked > 0 && value.checked <= now + 300000 && now < value.expires;
+}
+
+// An episode in a mixed collection must never turn into an implicit album download.
+export function albumIds(entries: Entry[], existing: Download[]): string[] {
+  const seen = new Set<string>(existing.map(row => row.item.item_id));
+  const ids: string[] = [];
+  for (const entry of entries) {
+    if (entry.track || entry.source_track_id || entry.preview?.has_audio === false || seen.has(entry.item_id)) continue;
+    seen.add(entry.item_id);
+    ids.push(entry.item_id);
+  }
+  return ids;
+}
+
+export async function downloadChoices(ids: string[], site: Site, signal: Cancellation,
+  detail: (item: string, signal: Cancellation) => Promise<Book>, progress: (done: number) => void): Promise<Book[]> {
+  const result: Book[] = [];
+  if (site.web_download === false || site.maintenance) return result;
+  // Retain compact metadata only. Long chapter lists are read again at transfer time.
+  for (let i = 0; i < ids.length; i += 3) {
+    signal.check();
+    const group = await Promise.all(ids.slice(i, i + 3).map(async id => {
+      try {
+        const book = await detail(id, signal);
+        return book.item_id === id && canDownload(site, book) ? compact(book) : undefined;
+      } catch (e) {
+        if (e instanceof ApiError && [403, 404, 410].includes(e.status)) return undefined;
+        throw e;
+      }
+    }));
+    signal.check();
+    for (const item of group) if (item) result.push(item);
+    progress(i + group.length);
+  }
+  return result;
+}
+
+function pendingDownload(book: Book, updated: number): Download {
+  return { item: compact(book), version: safeId(book.media_version_id!), status: 'queued', bytes: 0, total: 0,
+    done: 0, count: 0, message: '', checked: 0, expires: 0, updated };
 }
 
 export function allowedTime(value: Manifest, checked: number): number {
@@ -284,9 +324,30 @@ export class Downloads {
       this.resume(item);
       return;
     }
-    this.save({ item: compact(book), version: safeId(book.media_version_id!), status: 'queued', bytes: 0, total: 0,
-      done: 0, count: 0, message: '', checked: 0, expires: 0, updated: Date.now() });
+    this.save(pendingDownload(book, Date.now()));
     this.run();
+  }
+
+  enqueueList(site: Site, books: Book[], grants: Map<string, DownloadGrant>): number {
+    if (this.stopped || site.web_download === false || site.maintenance || this.network() === 'offline') {
+      throw new Error('请联网确认站点下载权限');
+    }
+    let added = 0;
+    const now = Date.now();
+    this.db.transaction(() => {
+      for (const book of books) {
+        if (!permitted(grants, book)) continue;
+        const item = safeId(book.item_id);
+        if (this.find(item)) continue;
+        this.db.write(this.owner, rows, item, pendingDownload(book, now + added));
+        added++;
+      }
+    });
+    if (added) {
+      this.onChange?.();
+      this.run();
+    }
+    return added;
   }
 
   pause(item: string): void {

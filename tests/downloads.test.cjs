@@ -183,3 +183,65 @@ test('a stale license result never resurrects a copy removed while verification 
   assert.equal(manager.list().length,0)
   assert.equal(disk.files.size,0)
 })
+
+const { albumIds, downloadChoices } = require('../.cache/tests/Downloads')
+const { Cancellation } = require('../.cache/tests/Cancel')
+const { ApiError } = require('../.cache/tests/Site')
+
+test('batch selection keeps album order and excludes episodes, existing files, duplicates and denials', async () => {
+  const entries = ['a', 'b', 'c', 'a', 'd', 'e', 'f', 'g'].map(item_id => ({item_id}))
+  entries.push({item_id: 'track', track: {track_id: 'one'}}, {item_id: 'legacy', source_track_id: 'two'},
+    {item_id: 'paper', preview: {has_audio: false}})
+  const ids = albumIds(entries, [{item: {item_id: 'b'}}])
+  assert.deepEqual(ids, ['a', 'c', 'd', 'e', 'f', 'g'])
+  let active = 0, high = 0
+  const read = []
+  const choices = await downloadChoices(ids, site, new Cancellation(), async id => {
+    high = Math.max(high, ++active)
+    await new Promise(resolve => setImmediate(resolve))
+    active--
+    if (id === 'd') throw new ApiError(403, 'FORBIDDEN')
+    if (id === 'g') return {...book, item_id: id, permissions: {download: false}}
+    return {...book, item_id: id}
+  }, n => read.push(n))
+  assert.equal(high, 3)
+  assert.deepEqual(read, [3, 6])
+  assert.deepEqual(choices.map(x => x.item_id), ['a', 'c', 'e', 'f'])
+  assert.ok(choices.every(row => !row.timeline && !row.permissions))
+})
+
+test('batch queue checks current grants and commits once or rolls back the entire selection', async () => {
+  const {manager, db, requests} = stack()
+  manager.network = () => 'metered'
+  const choices = ['a', 'b', 'c', 'd', 'a'].map(item_id => ({...book, item_id}))
+  const grants = new Map(['a', 'c', 'd'].map(id => [id, {library: '', version: id === 'c' ? 'old' : 'v1'}]))
+  let updates = 0
+  manager.onChange = () => { updates++ }
+  const write = db.write.bind(db)
+  db.write = (owner, box, id, ...args) => {
+    if (id === 'd') throw new Error('full')
+    write(owner, box, id, ...args)
+  }
+  assert.throws(() => manager.enqueueList(site, choices, grants), /full/)
+  assert.equal(updates, 0)
+  assert.equal(manager.list().length, 0)
+  db.write = write
+  assert.equal(manager.enqueueList(site, choices, grants), 2)
+  assert.equal(manager.enqueueList(site, choices, grants), 0)
+  assert.deepEqual(manager.list().reverse().map(x => x.item.item_id), ['a', 'd'])
+  assert.equal(updates, 1)
+  assert.equal(requests.length, 0)
+  assert.throws(() => manager.enqueueList({...site, web_download: false}, choices, grants))
+  manager.network = () => 'offline'
+  assert.throws(() => manager.enqueueList(site, choices, grants))
+})
+
+test('dismissing the download chooser stops subsequent album fetches', async () => {
+  const signal = new Cancellation()
+  let checked = 0
+  await assert.rejects(downloadChoices(['a', 'b', 'c', 'd'], site, signal, async id => {
+    checked++
+    return {...book, item_id: id}
+  }, () => signal.cancel()), /已取消/)
+  assert.equal(checked, 3)
+})
