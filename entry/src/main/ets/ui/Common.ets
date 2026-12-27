@@ -1,5 +1,6 @@
 import { LengthMetrics } from "@kit.ArkUI";
 import { Book, people, statusText } from '../core/Models';
+import { volumeLabel } from '../core/Works';
 import { clock, percent } from '../core/Timeline';
 import { r } from '../model/Reader';
 import { Cover } from './Cover';
@@ -305,7 +306,7 @@ export struct Tile {
       }.width(this.side).height(this.side).borderRadius(11).clip(true)
       Text(this.book.title).fontColor(r.p.ink).fontWeight(600).fontSize(14)
         .lineHeight(20).maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis }).margin({ top: 7 })
-      Text(people(this.book) || people(this.book, true) || (this.book.duration_ms ? clock(this.book.duration_ms) : ''))
+      Text(volumeLabel(this.book) || people(this.book) || people(this.book, true) || (this.book.duration_ms ? clock(this.book.duration_ms) : ''))
         .fontColor(r.p.muted).fontSize(13).lineHeight(19).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
     }.alignItems(HorizontalAlign.Start).width(this.side).onClick(() => this.open())
       .gesture(LongPressGesture().onAction(() => {

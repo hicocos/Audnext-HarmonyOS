@@ -1,12 +1,12 @@
 import { TabBody } from './TabBody';
-import { Book, Bookmark, Page, Person, Progress as ServerProgress, statusText } from '../core/Models';
-import { catalog } from '../core/Library';
+import { Book, Bookmark, Person, Progress as ServerProgress, statusText } from '../core/Models';
+import { Works, albumDescription, relatedQuery, seriesLabel, volumeLabel } from '../core/Works';
 import { BookClock, clock } from '../core/Timeline';
 import { ApiError, NetworkError, explain, safeId } from '../core/Site';
 import { Books } from '../model/Books';
 import { r } from '../model/Reader';
 import { action, alpha, caption, Glass, glyph, mix, pill } from './Theme';
-import { active, BookRow, failure, hint, loading, progressLine, reach, Segments } from './Common';
+import { active, BookRow, failure, hint, link, loading, progressLine, reach, Segments } from './Common';
 import { Cover, coverTint } from './Cover';
 import { Chapters } from './Chapters';
 import { PanelName } from '../core/Navigation';
@@ -53,6 +53,10 @@ export struct DetailPage {
   @Local marks: Bookmark[] = [];
   @Local marksError: string = '';
   @Local related: Book[] = [];
+  @Local relatedMore: boolean = false;
+  @Local description: string = '';
+  private works?: Works;
+  private relatedKey = '';
   @Local loadingRelated: boolean = false;
   @Local relatedError: string = '';
   @Local tab: number = 0;
@@ -106,7 +110,18 @@ export struct DetailPage {
       this.at = 0;
       const local = r.journal?.recent(this.item);
       if (local?.position.media_version_id === result.media_version_id && local) this.at = local.position.book_ms;
+      this.description = albumDescription(result.description ?? '');
+      const key = JSON.stringify(relatedQuery(result)) + '/' + result.media_version_id + '/' + offline;
+      if (key !== this.relatedKey) {
+        this.relatedKey = key;
+        this.works = undefined;
+        this.loadingRelated = false;
+        this.related = [];
+        this.relatedMore = false;
+        this.relatedError = '';
+      }
       this.book = result;
+      if (this.tab === 2 && !offline) this.loadRelated();
       if (offline) {
         this.marks = this.data.notes.marks(this.item);
         return;
@@ -122,6 +137,9 @@ export struct DetailPage {
       if (e instanceof ApiError && [401, 403, 404, 410].includes(e.status)) {
         this.book = undefined;
         this.time = undefined;
+        this.works = undefined;
+        this.related = [];
+        this.relatedKey = '';
       }
       this.error = explain(e as Error);
     }
@@ -148,23 +166,24 @@ export struct DetailPage {
     if (index === 2) this.loadRelated();
   }
 
-  private async loadRelated(): Promise<void> {
-    if (!this.book || this.loadingRelated || this.related.length) return;
-    const series = this.book.series?.[0];
-    const author = this.book.authors?.[0];
-    const narrator = this.book.narrators?.[0];
-    const person = series ?? author ?? narrator;
-    if (!person?.id) return;
+  private async loadRelated(more: boolean = false): Promise<void> {
+    const client = r.client;
+    if (!client || !this.book || !r.connected || this.loadingRelated || (this.works && !more)) return;
+    const query = relatedQuery(this.book);
+    if (!query) return;
+    const list = this.works ?? new Works(client, query, this.item);
+    this.works = list;
     this.loadingRelated = true;
     this.relatedError = '';
     try {
-      const result = await r.client!.get<Page<Book>>(catalog({ category: series ? 'series' :
-        author ? 'authors' : 'narrators', entity: person.id, sort: 'title' }));
-      this.related = result.items.filter((b: Book) => b.item_id !== this.item);
+      await list.load();
+      if (this.works !== list || this.dead || r.client !== client) return;
+      this.related = list.items;
+      this.relatedMore = list.more;
     } catch (e) {
-      this.relatedError = explain(e as Error);
+      if (this.works === list && r.client === client && !this.dead) this.relatedError = explain(e as Error);
     } finally {
-      this.loadingRelated = false;
+      if (this.works === list && !this.dead) this.loadingRelated = false;
     }
   }
 
@@ -343,17 +362,24 @@ export struct DetailPage {
   @Builder
   relatedBooks() {
     List() {
+      ForEach(this.related, (book: Book) => {
+        ListItem() { BookRow({ book: book, subtitle: volumeLabel(book) }) }
+      }, (b: Book) => b.item_id)
       if (this.loadingRelated) {
         ListItem() { loading({}) }
       } else if (this.relatedError) {
-        ListItem() { failure({ message: this.relatedError, retry: () => this.loadRelated() }) }
+        ListItem() { failure({ message: this.relatedError, retry: () => this.loadRelated(true) }) }
+      } else if (!r.connected) {
+        ListItem() { hint({ title: '联网后查看相关作品', icon: $r('app.media.ic_cloud_off') }) }
+      } else if (this.relatedMore) {
+        ListItem() { link({ label: '加载更多', tap: () => this.loadRelated(true) }) }
       } else if (!this.related.length) {
         ListItem() { hint({ title: '暂无相关作品' }) }
       }
-      ForEach(this.related, (book: Book) => {
-        ListItem() { BookRow({ book: book }) }
-      }, (b: Book) => b.item_id)
     }.width('100%').height('100%')
+      .onReachEnd(() => {
+        if (this.tab === 2 && this.relatedMore && !this.relatedError) this.loadRelated(true);
+      })
       .nestedScroll({ scrollForward: NestedScrollMode.PARENT_FIRST, scrollBackward: NestedScrollMode.SELF_FIRST })
       .visibility(this.tab === 2 ? Visibility.Visible : Visibility.Hidden)
   }
@@ -389,18 +415,24 @@ export struct DetailPage {
                 r.profile?.site.web_playback === false ? '站点未开放同源播放' : '站点未确认播放权限'))
                 .fontSize(14).fontColor(r.p.danger).width('100%').margin({ top: 13 })
             }
-            if ($$.book.tags?.length) {
+            if ($$.book.tags?.length || $$.book.series?.length) {
               Scroll() {
                 Row({ space: 8 }) {
-                  ForEach($$.book.tags!, (tag: string) => {
+                  ForEach($$.book.series ?? [], (series: Person) => {
+                    Text(seriesLabel(series)).fontSize(13).fontColor(r.p.primary).fontWeight(600)
+                      .padding({ top: 9, bottom: 9, left: 13, right: 13 }).backgroundColor(r.p.selected).borderRadius(24)
+                      .accessibilityText('查看系列 ' + seriesLabel(series))
+                      .onClick(() => r.go('entity', 'series/' + series.id, series.name))
+                  }, (series: Person) => series.id + '/' + seriesLabel(series))
+                  ForEach($$.book.tags ?? [], (tag: string) => {
                     Text(tag).fontSize(13).fontColor(r.p.primary).padding({ top: 7, bottom: 7, left: 12, right: 12 })
-                      .backgroundColor(r.p.selected).borderRadius(24)
+                      .backgroundColor(r.p.card).borderRadius(24).onClick(() => r.go('find', 'tag', tag))
                   }, (tag: string, i: number) => tag + '/' + i)
                 }
               }.width('100%').align(Alignment.Start).scrollable(ScrollDirection.Horizontal)
                 .scrollBar(BarState.Off).margin({ top: 12 })
             }
-            if ($$.book.description?.trim()) { this.summary({ text: $$.book.description!.trim() }) }
+            if (this.description) { this.summary({ text: this.description }) }
             if (!this.hideLink && this.shared?.at !== undefined) { this.sharedTime({ book: $$.book }) }
             if (this.time) {
               Column() {

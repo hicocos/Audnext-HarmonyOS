@@ -1,4 +1,6 @@
 import { Book, Entity } from '../core/Models';
+import { personImage, selectedOrder, volumeLabel, Works } from '../core/Works';
+import { Artwork } from '../platform/Artwork';
 import { Query, readPage } from '../core/Library';
 import { matchesBook, offlineTitles } from '../core/Orders';
 import { explain } from '../core/Site';
@@ -21,6 +23,37 @@ const scopes: string[] = ['书目', '作者', '演播者'];
 const fields: string[] = ['', 'authors', 'narrators'];
 
 @ComponentV2
+struct Contributor {
+  @Param @Require entity: Entity;
+  @Local portrait?: Artwork;
+  private request = 0;
+
+  aboutToAppear(): void { this.load(); }
+  aboutToDisappear(): void { this.request++; }
+
+  @Monitor('entity')
+  load(): void {
+    const request = ++this.request;
+    const path = personImage(this.entity.avatar);
+    const art = r.art;
+    this.portrait = undefined;
+    if (path && art) art.load(path, false, !r.connected).then((data?: Artwork) => {
+      if (this.request === request && r.art === art) this.portrait = data;
+    });
+  }
+
+  build() {
+    Stack() {
+      if (this.portrait) {
+        Image(this.portrait.pixels).width('100%').height('100%').objectFit(ImageFit.Cover).draggable(false)
+      } else {
+        Text(this.entity.name.slice(0, 1)).fontSize(17).fontColor(r.p.primary).fontWeight(FontWeight.Bold)
+      }
+    }.width(48).height(48).backgroundColor(r.p.selected).borderRadius(24).clip(true)
+  }
+}
+
+@ComponentV2
 export struct FindPage {
   @Param @Require data: Books;
   @Param @Require route: Route;
@@ -40,6 +73,10 @@ export struct FindPage {
   @Local words: string[] = [];
   @Local revision: number = 0;
   @Local shown: number = 48;
+  @Local moreWorks: boolean = false;
+  private works?: Works;
+  private browse = 'title';
+  private relevance = false;
   private request: number = 0;
   private delayed: number = -1;
   private numbered: boolean = true;
@@ -49,8 +86,10 @@ export struct FindPage {
     const arg = this.route.arg;
     this.filter = Math.max(0, progress.indexOf(arg));
     this.scope = this.entity() ? 0 : Math.max(0, fields.indexOf(arg));
-    this.sort = r.db?.read<string>(r.client!.owner, 'prefs', 'order') === 'recent' && r.profile?.site.recent_item_sort ?
-      'recent' : 'title';
+    if (!this.entity() && arg === 'tag') this.query = this.route.label;
+    this.browse = r.db?.read<string>(r.client!.owner, 'prefs', 'order') ?? 'title';
+    this.relevance = r.db?.read<boolean>(r.client!.owner, 'prefs', 'relevance') ?? false;
+    this.order();
     this.history();
     this.load([]);
   }
@@ -62,6 +101,22 @@ export struct FindPage {
 
   private entity(): boolean {
     return this.route.name === 'entity';
+  }
+
+  private order(): void {
+    this.sort = selectedOrder(this.browse, this.relevance, this.query, !!r.profile?.site.recent_item_sort);
+  }
+
+  private changeSort(key: string): void {
+    if (key === this.sort) return;
+    this.relevance = key === 'relevance';
+    if (!this.relevance) this.browse = key;
+    r.db?.transaction(() => {
+      r.db?.write(r.client!.owner, 'prefs', 'order', this.browse);
+      r.db?.write(r.client!.owner, 'prefs', 'relevance', this.relevance);
+    });
+    this.order();
+    this.load([]);
   }
 
   @Computed
@@ -110,6 +165,7 @@ export struct FindPage {
 
   private search(text: string, immediate: boolean = false): void {
     this.query = text;
+    this.order();
     clearTimeout(this.delayed);
     ++this.request;
     this.books = [];
@@ -132,7 +188,8 @@ export struct FindPage {
     else this.delayed = setTimeout(() => this.load([]), 330);
   }
 
-  private async load(trail: string[]): Promise<void> {
+  private async load(trail: string[], more: boolean = false): Promise<void> {
+    if (more && (this.busy || !this.works?.more)) return;
     clearTimeout(this.delayed);
     const request = ++this.request;
     const api = r.client;
@@ -148,7 +205,11 @@ export struct FindPage {
     }
     this.busy = true;
     this.error = '';
-    this.shown = 48;
+    if (!more) {
+      this.works = undefined;
+      this.moreWorks = false;
+      this.shown = 48;
+    }
     this.localResults = !r.connected || this.scope === 3;
     if (this.localResults) {
       const name = this.entity() ? this.route.label : this.query;
@@ -165,7 +226,16 @@ export struct FindPage {
       progress: progress[this.filter], numbered: this.numbered
     };
     try {
-      if (!this.scope) {
+      if (this.entity()) {
+        const works = this.works ?? new Works(api, { library: this.data.library, category, entity: query.entity, sort: 'title' });
+        this.works = works;
+        await works.load();
+        if (request !== this.request) return;
+        this.books = works.items;
+        this.shown = this.books.length;
+        this.moreWorks = works.more;
+        if (!more) this.apply([], 1, undefined, undefined, false);
+      } else if (!this.scope) {
         const result = await readPage<Book>(api, query, trail, (b: Book): string => b.item_id);
         if (request !== this.request) return;
         this.books = result.items;
@@ -181,8 +251,10 @@ export struct FindPage {
     } catch (e) {
       if (request === this.request) {
         this.error = explain(e as Error);
-        this.books = [];
-        this.people = [];
+        if (!more) {
+          this.books = [];
+          this.people = [];
+        }
       }
     } finally {
       if (request === this.request) this.busy = false;
@@ -246,11 +318,7 @@ export struct FindPage {
       Text($$.name).fontColor(this.sort === $$.key ? r.p.primary : r.p.ink)
         .fontWeight(this.sort === $$.key ? FontWeight.Bold : FontWeight.Medium).fontSize(14)
     }.height(34).padding({ left: this.query ? 5 : 10, right: this.query ? 5 : 10 }).borderRadius(20)
-      .backgroundColor(this.sort === $$.key ? r.p.selected : '#00000000').onClick(() => {
-        this.sort = $$.key;
-        if ($$.key !== 'relevance') r.db?.write(r.client!.owner, 'prefs', 'order', $$.key);
-        this.load([]);
-      })
+      .backgroundColor(this.sort === $$.key ? r.p.selected : '#00000000').onClick(() => this.changeSort($$.key))
   }
 
   @Builder
@@ -275,9 +343,7 @@ export struct FindPage {
   @Builder
   person(entity: Entity) {
     Row({ space: 13 }) {
-      Stack() {
-        Text(entity.name.slice(0, 1)).fontSize(17).fontColor(r.p.primary).fontWeight(FontWeight.Bold)
-      }.width(43).height(43).backgroundColor(r.p.selected).borderRadius(24)
+      Contributor({ entity: entity })
       Text(entity.name).layoutWeight(1).fontSize(16).fontColor(r.p.ink)
       caption({ text: entity.item_count + ' 本', color: r.p.muted })
       glyph({ icon: $r('app.media.ic_chevron_right'), color: r.p.muted, size: 18 })
@@ -293,7 +359,7 @@ export struct FindPage {
       Column() {
         if (this.query.includes('://')) {
           hint({ title: this.error || '已识别 Audnext 书籍链接', message: this.error ? '链接只应包含站点、书目和可选的分享位置。' : '打开后可以查看详情和分享位置。' })
-        } else if (this.error) {
+        } else if (this.error && !this.books.length) {
           failure({ message: this.error, retry: () => this.load(this.trail) })
           if (this.ready.length && !this.localOnly) {
             link({ label: '在本机下载中查找', tap: () => { this.scope = 3; this.load([]); } })
@@ -313,16 +379,24 @@ export struct FindPage {
           tiles({ books: this.books.slice(0, this.shown), open: (b: Book) => { this.remember(); r.go('detail', b.item_id); } })
         } else {
           ForEach(this.books.slice(0, this.shown), (book: Book) => {
-            BookRow({ book: book, open: () => { this.remember(); r.go('detail', book.item_id); }, listen: () => {
+            BookRow({ book: book, subtitle: volumeLabel(book), open: () => { this.remember(); r.go('detail', book.item_id); }, listen: () => {
               this.remember();
               if (this.localOnly) r.listenLocal(book.item_id);
               else r.play(book);
             } })
           }, (b: Book) => b.item_id + '/' + this.revision)
         }
+        if (this.entity() && this.books.length && this.moreWorks) {
+          if (this.busy) { loading({}) }
+          else if (this.error) { failure({ message: this.error, retry: () => this.load([], true) }) }
+          else { link({ label: '加载更多', tap: () => this.load([], true) }) }
+        }
       }.width('100%').padding({ left: 19, right: 19, bottom: 10 })
     }.layoutWeight(1).width('100%').align(Alignment.Top).scrollBar(BarState.Off)
-      .onReachEnd(() => { if (this.shown < this.books.length) this.shown += 48; })
+      .onReachEnd(() => {
+        if (this.shown < this.books.length) this.shown += 48;
+        else if (this.moreWorks && !this.error) this.load([], true);
+      })
       .onScrollStart(() => { if (this.focused) this.getUIContext().getFocusController().clearFocus(); })
   }
 
@@ -351,7 +425,10 @@ export struct FindPage {
       Column() {
         Row() {
           backTitle({ title: this.entity() ? this.route.label : '找书' })
-          if (this.localOnly && r.copies.length) { link({ label: '下载中心', tap: () => r.go('downloads') }) }
+          if (this.entity() && r.connected) {
+            action({ icon: r.prefs.grid ? $r('app.media.ic_view_list') : $r('app.media.ic_grid_view'),
+              label: r.prefs.grid ? '列表视图' : '网格视图', color: r.p.muted, tap: () => r.settings(p => { p.grid = !p.grid; }) })
+          } else if (this.localOnly && r.copies.length) { link({ label: '下载中心', tap: () => r.go('downloads') }) }
           else if (r.connected) { libraryChoice(this.data) }
         }.width('100%').padding({ left: 6, right: 12 })
         if (!this.entity()) {
@@ -376,7 +453,7 @@ export struct FindPage {
             action({ icon: r.prefs.grid ? $r('app.media.ic_view_list') : $r('app.media.ic_grid_view'),
               label: r.prefs.grid ? '切换为列表' : '切换为网格', color: r.p.muted, tap: () => r.settings(p => { p.grid = !p.grid; }) })
           }.height(51).width('100%').padding({ left: 19, right: 6 })
-        } else if (!this.scope) { this.tools() }
+        } else if (!this.scope && !this.entity()) { this.tools() }
         this.results()
         if (this.next || this.trail.length || this.total > 1) { this.pagination() }
       }.width('100%').height('100%').padding({ bottom: r.bottom + 83 })

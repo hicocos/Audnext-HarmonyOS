@@ -125,16 +125,24 @@ export interface Cover {
 export interface Person {
   id: string;
   name: string;
+  volume?: number;
+  sequence?: string;
+}
+
+export interface EntityAvatar {
+  avatar_id: string;
+  url?: string;
 }
 
 export interface Entity {
   entity_id: string;
   name: string;
   item_count: number;
-  avatar?: Cover;
+  avatar?: EntityAvatar;
 }
 
 export interface Card {
+  series_volume?: number;
   authors?: string[];
   narrators?: string[];
   favorite?: boolean;

@@ -48,3 +48,31 @@ test('adaptive accents retain text contrast with very bright and dark system col
     }
   }
 })
+
+test('album text is plain, retains paragraphs and series order, and clearing keywords restores browsing sort', () => {
+  const {albumDescription, seriesLabel, selectedOrder, personImage} = require('../.cache/tests/Works')
+  assert.equal(albumDescription('序章。\x60n\x60n第二段。\x60r\x60n末尾。'), '序章。\n\n第二段。\n末尾。')
+  assert.equal(albumDescription('代码 \x60name\x60 和 \x60n\x60'), '代码 \x60name\x60 和 \x60n\x60')
+  assert.equal(albumDescription('<p>甲 &amp; 乙</p><p>春<br/>夏<script>alert(1)</script></p>'), '甲 & 乙\n春\n夏')
+  assert.equal(seriesLabel({name:'远山',volume:2,sequence:'2.5a'}),'远山 · 2.5a')
+  assert.equal(selectedOrder('recent',true,'山',true),'relevance')
+  assert.equal(selectedOrder('recent',true,' ',true),'recent')
+  assert.equal(selectedOrder('recent',false,'',false),'title')
+  assert.equal(personImage({avatar_id:'a',url:'https://outside.example/a'}),'')
+})
+
+test('related titles follow volume order across pages, skipping the open book, duplicates and repeated cursors',async()=>{
+  const {Works,relatedQuery}=require('../.cache/tests/Works')
+  const requests=[]
+  const list=new Works({get:async path=>{
+    requests.push(path)
+    return {items:requests.length===1?[{item_id:'a'},{item_id:'b'}]:[{item_id:'b'},{item_id:'c'}],next_cursor:'cursor'}
+  }},relatedQuery({series:[{id:'s'}],authors:[{id:'a'}]}),'a')
+  await list.load()
+  await list.load()
+  await list.load()
+  assert.deepEqual(list.items.map(b=>b.item_id),['b','c'])
+  assert.equal(requests.length,2)
+  assert.ok(requests.every(s=>s.includes('series_id=s')&&s.includes('sort=volume')))
+  assert.equal(list.more,false)
+})
