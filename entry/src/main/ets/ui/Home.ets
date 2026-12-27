@@ -118,6 +118,13 @@ export struct HomePage {
     return '听至 ' + clock(at) + (book.duration_ms ? '  ·  ' + percent(at, book.duration_ms) : '');
   }
 
+  @Computed
+  get messageLabel(): string {
+    const unread = this.data.inbox.unread;
+    const announcement = this.data.announcement && this.data.announcement !== this.data.read;
+    return '消息中心' + (unread > 0 ? '，' + unread + ' 条未读消息' : '') + (announcement ? '，有新站点公告' : '');
+  }
+
   @Builder
   heading() {
     Row({ space: 8 }) {
@@ -135,11 +142,12 @@ export struct HomePage {
       }
       Stack({ alignContent: Alignment.TopEnd }) {
         Stack() {
-          action({ icon: $r('app.media.ic_notifications'), label: '消息中心', color: r.p.primary, tap: () => r.go('messages') })
+          action({ icon: $r('app.media.ic_notifications'), label: this.messageLabel, color: r.p.primary, tap: () => r.go('messages') })
         }.width(47).height(47).attributeModifier(new Glass(r.p, 24))
         if (this.data.inbox.unread > 0) {
           Text(this.data.inbox.unread > 99 ? '99+' : String(this.data.inbox.unread))
-            .fontSize(11).fontColor('#FFFFFF').fontWeight(FontWeight.Bold).padding({ left: 5, right: 5 })
+            .fontSize('12vp').fontColor('#FFFFFF').fontWeight(FontWeight.Bold).padding({ left: 5, right: 5 })
+            .translate({ x: 3, y: -4 }).accessibilityLevel('no')
             .height(17).borderRadius(10).backgroundColor('#BA352B').hitTestBehavior(HitTestMode.None)
         } else if (this.data.announcement && this.data.announcement !== this.data.read) {
           Circle().width(9).height(9).fill('#BA352B').margin({ top: 4, right: 5 }).hitTestBehavior(HitTestMode.None)

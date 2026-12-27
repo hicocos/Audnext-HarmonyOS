@@ -1,6 +1,6 @@
 import { EmailCode } from './EmailCode';
 import { Email, exportId, ExportStatus, passwordChange, SecurityEvent, TelegramAccount, validateExport } from '../core/Account';
-import { explain, safeId } from '../core/Site';
+import { ApiError, explain, safeId } from '../core/Site';
 import { stamp } from '../core/History';
 import { r, Route } from '../model/Reader';
 import { exportText } from '../platform/Documents';
@@ -78,31 +78,64 @@ struct Reminder {
   @Local state?: TelegramAccount;
   @Local issue: string = '';
   @Local busy: boolean = false;
+  @Local missing: boolean = false;
 
-  aboutToAppear(): void {
-    this.load();
+  aboutToAppear(): void { this.load(); }
+
+  @Computed
+  get generation(): number { return r.foregroundId; }
+
+  @Monitor('generation')
+  refresh(): void { this.load(); }
+
+  @Computed
+  get schedule(): string {
+    const time = this.state?.schedule;
+    if (!time) return '站点已暂停提醒，仍可退订。';
+    return '到期前 ' + time.lead_days + ' 天内，北京时间 ' + time.hour + ' 时至 ' + time.end_hour + ' 时私聊提醒一次。';
   }
 
   private async load(change?: boolean): Promise<void> {
-    if (this.busy) return;
+    const client = r.client;
+    if (this.busy || !client) return;
     this.busy = true;
+    this.missing = false;
     this.issue = '';
     try {
       if (change !== undefined && this.state) {
         const input: Subscription = { revision: this.state.revision, subscribed: change };
-        this.state = await r.client!.json<TelegramAccount>('PUT', 'me/telegram', JSON.stringify(input));
-      } else this.state = await r.client!.get<TelegramAccount>('me/telegram');
-    } catch (e) { this.issue = explain(e as Error); }
-    finally { this.busy = false; }
+        this.state = await client.json<TelegramAccount>('PUT', 'me/telegram', JSON.stringify(input));
+        if (client === r.client) r.message(this.state.subscribed ? '已订阅到期提醒' : '已退订到期提醒');
+      } else this.state = await client.get<TelegramAccount>('me/telegram');
+    } catch (e) {
+      if (client !== r.client) return;
+      if (e instanceof ApiError && [403, 404].includes(e.status)) this.missing = true;
+      else if (change !== undefined) {
+        r.message(explain(e as Error));
+        try {
+          this.state = await client.get<TelegramAccount>('me/telegram');
+        } catch (failure) { this.issue = explain(failure as Error); }
+      } else this.issue = explain(e as Error);
+    } finally { this.busy = false; }
   }
 
   build() {
-    ReaderSheet({ title: 'Telegram 提醒' }) {
-      if (this.busy) { loading({}) }
-      else if (this.issue) { failure({ message: this.issue, retry: () => this.load() }) }
+    ReaderSheet({ title: 'Telegram 到期提醒' }) {
+      if (this.busy) { loading({ label: this.state ? '正在保存' : '正在加载' }) }
+      else if (this.missing) {
+        hint({ title: '当前账号没有可管理的 Telegram 绑定', message: '可联系站点管理员确认绑定和提醒设置。' })
+      } else if (this.issue) { failure({ message: this.issue, retry: () => this.load() }) }
       else if (this.state) {
-        caption({ text: this.state.username ? '@' + this.state.username : '已关联 Telegram', color: r.p.muted })
-        switchRow({ title: '接收 Telegram 提醒', checked: this.state.subscribed, toggle: (v: boolean) => this.load(v) })
+        Column({ space: 12 }) {
+          if (this.state.registered_at) { caption({ text: '绑定时间  ' + stamp(this.state.registered_at), color: r.p.muted }) }
+          if (this.state.username) { Text('@' + this.state.username).fontColor(r.p.ink).fontSize(16) }
+          if (!this.state.schedule && !this.state.subscribed) {
+            caption({ text: '站点暂未开放提醒', color: r.p.muted })
+          } else {
+            switchRow({ title: '会员到期提醒', checked: this.state.subscribed, note: this.schedule, toggle: (v: boolean) => this.load(v) })
+          }
+          caption({ text: '此设置与站点机器人同步，不会更改账号绑定。', color: r.p.muted })
+        }.width('100%').alignItems(HorizontalAlign.Start)
       }
     }
   }
@@ -161,7 +194,7 @@ export struct SecurityPage {
               navRow({ icon: $r('app.media.ic_lock'), name: '修改密码', tap: () => { r.panel = 'password'; } })
               navRow({ icon: $r('app.media.ic_mail'), name: '绑定邮箱与邮件提醒', tap: () => r.go('email') })
               if (r.profile?.site.telegram_bot) {
-                navRow({ icon: $r('app.media.ic_notifications_active'), name: 'Telegram 提醒', tap: () => { r.panel = 'reminder'; } })
+                navRow({ icon: $r('app.media.ic_notifications_active'), name: 'Telegram 到期提醒', tap: () => { r.panel = 'reminder'; } })
               }
               navRow({ icon: $r('app.media.ic_download'), name: '导出个人记录', tap: () => r.go('export') })
               navRow({ icon: $r('app.media.ic_devices'), name: '管理登录设备', tap: () => r.go('devices') })
@@ -189,7 +222,7 @@ export struct SecurityPage {
         else if (r.panel === 'reminder') { Reminder() }
         else if (r.panel === 'otherDevices') {
           ConfirmSheet({ title: '退出其他设备', label: '确认退出', busy: this.saving,
-            description: '本机将保持登录，其他设备需要重新登录。', confirm: () => r.run(() => this.revokeOthers()) })
+            description: '本机将保持登录，其他设备将退出并停止播放。', confirm: () => r.run(() => this.revokeOthers()) })
         }
       }
     }.width('100%').height('100%')
@@ -250,7 +283,7 @@ export struct EmailPage {
       if (task === 'send' || task === 'resend' || task === 'remove') this.code = '';
       this.state = await client.get<Email>(path);
       if (task && client === r.client) r.message(task === 'send' || task === 'resend' ? '验证码已发送' :
-        task === 'verify' ? '邮箱验证成功' : '已更新邮箱设置');
+        task === 'verify' ? '邮箱验证成功' : task === 'remove' ? '已移除邮箱' : '邮件偏好已更新');
     } catch (e) {
       this.issue = explain(e as Error);
       if (client === r.client && r.panel === 'removeEmail') r.panel = '';

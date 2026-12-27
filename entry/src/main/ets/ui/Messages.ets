@@ -1,3 +1,4 @@
+import { TabBody } from './TabBody';
 import { Content, noticeContent, inboxPath, noticeTitle } from '../core/Account';
 import { Notice } from '../core/Library';
 import { ApiError, explain, safeId } from '../core/Site';
@@ -24,35 +25,67 @@ export struct MessagesPage {
   @Local problem: string = '';
   @Local actionBusy: boolean = false;
   @Local tab: number = 0;
+  @Local updating: boolean = false;
+  @Local announcementError: string = '';
+  private fetchId = 0;
   private ticket: number = 0;
   private requestId = 0;
 
   aboutToAppear(): void {
     if (this.data.inbox.unread === 0 && this.isNew) this.switchTo(1);
-    else this.load();
+    else if (!r.localPaused) this.load();
   }
+
+  aboutToDisappear(): void {
+    this.requestId++;
+    this.ticket++;
+    this.fetchId++;
+  }
+
+  @Computed
+  get paused(): boolean { return r.localPaused; }
 
   @Computed
   get isNew(): boolean {
     return !!this.data.announcement && this.data.announcement !== this.data.read;
   }
 
-  @Monitor('generation')
+  @Monitor('generation', 'paused')
   refresh(): void {
-    if (r.routes[r.routes.length - 1]?.key !== this.route.key || r.books !== this.data) return;
+    if (r.localPaused || r.routes[r.routes.length - 1]?.key !== this.route.key || r.books !== this.data) return;
     if (this.tab === 0) {
       this.load();
       if (r.panel === 'notice' && this.selection) this.open(this.selection);
-    } else r.run(async () => {
+    } else this.refreshAnnouncement();
+  }
+
+  private read(): void {
+    if (this.isNew && this.tab === 1 && r.visible && !r.localPaused && r.books === this.data &&
+      r.routes[r.routes.length - 1]?.key === this.route.key) this.data.markAnnouncement();
+  }
+
+  private async refreshAnnouncement(): Promise<void> {
+    if (this.updating || r.localPaused) return;
+    const id = ++this.fetchId;
+    this.updating = true;
+    this.announcementError = '';
+    try {
       await r.refreshIdentity();
-      if (this.tab === 1 && this.data === r.books) this.data.markAnnouncement();
-    });
+      if (id === this.fetchId) this.read();
+    } catch (e) {
+      if (id === this.fetchId) this.announcementError = explain(e as Error);
+    } finally {
+      if (id === this.fetchId) this.updating = false;
+    }
   }
 
   private switchTo(tab: number): void {
     this.tab = tab;
-    if (tab === 1) this.data.markAnnouncement();
-    else this.load();
+    if (r.localPaused) return;
+    if (tab === 1) {
+      this.read();
+      this.refreshAnnouncement();
+    } else this.load();
   }
 
   private async load(more: boolean = false): Promise<void> {
@@ -66,7 +99,13 @@ export struct MessagesPage {
       if (!Array.isArray(page)) throw new Error('消息列表格式不匹配');
       const old = more ? this.rows : [];
       const keys = new Set(old.map((v: Notice) => v.notification_id));
-      this.rows = old.concat(page.filter((v: Notice) => !keys.has(v.notification_id)));
+      const joined = old.slice();
+      for (const row of page) {
+        if (keys.has(row.notification_id)) continue;
+        joined.push(row);
+        keys.add(row.notification_id);
+      }
+      this.rows = joined;
       this.next = page.length === 50 && (!more || this.next !== page[49].notification_id) ? page[49].notification_id : '';
       this.data.notifications();
     } catch (e) {
@@ -97,7 +136,15 @@ export struct MessagesPage {
       }
       if (id === this.requestId) this.content = value;
     } catch (e) {
-      if (id === this.requestId) this.problem = explain(e as Error);
+      if (id !== this.requestId || client !== r.client) return;
+      if (e instanceof ApiError && [404, 410].includes(e.status)) {
+        if (r.panel === 'notice') r.panel = '';
+        this.content = undefined;
+        this.selection = undefined;
+        this.rows = this.rows.filter((row: Notice) => row.notification_id !== notice.notification_id);
+        r.message('消息已撤回或删除');
+        this.load();
+      } else this.problem = explain(e as Error);
     } finally { if (id === this.requestId) this.opening = false; }
   }
 
@@ -109,7 +156,11 @@ export struct MessagesPage {
     try {
       const path = 'me/notifications/' + safeId(current.notification_id) + (remove ? '' :
         '/read-through' + (r.profile?.site.site_messages ? '?include_messages=true' : ''));
-      await client.json<Object>(remove ? 'DELETE' : 'PUT', path);
+      try {
+        await client.json<Object>(remove ? 'DELETE' : 'PUT', path);
+      } catch (e) {
+        if (!remove || !(e instanceof ApiError) || ![404, 410].includes(e.status)) throw e;
+      }
       if (client !== r.client) return;
       if (r.panel === 'removeNotice') r.panel = '';
       r.message(remove ? '已删除这条消息' : '已标记为已读');
@@ -182,6 +233,33 @@ export struct MessagesPage {
     }
   }
 
+  @Builder
+  announcement() {
+    Scroll() {
+      Column({ space: 11 }) {
+        if (this.data.announcement) {
+          Column({ space: 12 }) {
+            Row({ space: 8 }) {
+              glyph({ icon: $r('app.media.ic_campaign'), color: r.p.primary, size: 21 })
+              Text(r.profile?.site.name ?? '站点公告').fontSize(17).fontWeight(600).fontColor(r.p.ink)
+            }
+            Text(this.data.announcement).fontSize(16).lineHeight(25).fontColor(r.p.ink)
+              .width('100%').copyOption(CopyOptions.InApp)
+          }.width('100%').padding(17).backgroundColor(r.p.card).borderRadius(21).alignItems(HorizontalAlign.Start)
+          if (this.announcementError) {
+            link({ label: '刷新失败，显示上次读取的公告', color: r.p.orange, tap: () => this.refreshAnnouncement() })
+          }
+        } else if (this.updating) {
+          loading({ label: '正在读取站点公告' })
+        } else if (this.announcementError) {
+          failure({ message: '公告加载失败，' + this.announcementError, retry: () => this.refreshAnnouncement() })
+        } else {
+          hint({ title: '暂无站点公告', icon: $r('app.media.ic_campaign') })
+        }
+      }.width('100%').padding({ top: 16, bottom: reach() })
+    }.width('100%').layoutWeight(1).align(Alignment.Top)
+  }
+
   build() {
     Stack() {
       Column() {
@@ -201,23 +279,22 @@ export struct MessagesPage {
           }, (label: string) => label)
         }.width('100%').border({ width: { bottom: 0.6 }, color: r.p.hairline })
         Column() {
-          if (this.tab === 0) { this.inbox() }
-          else {
-            Scroll() {
-              Column() {
-                if (this.data.announcement) {
-                  Text(this.data.announcement).fontSize(16).lineHeight(26).fontColor(r.p.ink)
-                    .width('100%').copyOption(CopyOptions.InApp)
-                } else { hint({ title: '暂无站点公告', icon: $r('app.media.ic_campaign') }) }
-              }.width('100%').padding({ top: 16, bottom: reach() })
-            }.width('100%').layoutWeight(1).align(Alignment.Top)
+          if (this.paused) {
+            hint({ title: '局域网 HTTP 已暂停', icon: $r('app.media.ic_shield') })
+            link({ label: '确认连接', tap: () => { if (r.profile) r.askLocal(r.profile.origin); } })
+          } else {
+            TabBody({ index: this.tab, count: 2, choose: (i: number) => this.switchTo(i) }) {
+              if (this.tab === 0) { this.inbox() }
+              else { this.announcement() }
+            }
           }
         }.width('100%').layoutWeight(1).padding({ left: 19, right: 19 })
       }.width('100%').height('100%')
       if (r.routes[r.routes.length - 1]?.key === this.route.key) {
         if (r.panel === 'notice' && this.selection) { this.detail() }
         else if (r.panel === 'removeNotice') {
-          ConfirmSheet({ title: '删除这条消息？', label: '删除', description: '这条消息将从账号的消息列表中移除。',
+          ConfirmSheet({ title: '删除这条消息？', label: '删除', description: this.selection?.kind === 'message' ?
+              '从收件箱删除后无法恢复。' : '从收件箱删除后无法恢复。反馈和回复将保留。',
             busy: this.actionBusy, confirm: () => r.run(() => this.mark(true)), dismiss: () => { r.panel = 'notice'; } })
         }
       }

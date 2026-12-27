@@ -15,7 +15,14 @@ export interface Email {
   delivery_available: boolean;
 }
 
+interface ReminderSchedule {
+  lead_days: number;
+  hour: number;
+  end_hour: number;
+}
+
 export interface TelegramAccount {
+  schedule?: ReminderSchedule;
   revision: number;
   subscribed: boolean;
   username?: string;
