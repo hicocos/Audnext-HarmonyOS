@@ -203,6 +203,25 @@ export function collectionBody(original: Collection, name: string, entries: Entr
     item_ids: changed.map(e => e.item_id), base_item_ids: base.map(e => e.item_id) });
 }
 
+export function episodeSelection(entries: Entry[]): string {
+  if (!entries.length || !entries[0].track) return '整本专辑';
+  const ranges: string[] = [];
+  let start = 0;
+  let last = 0;
+  for (const entry of entries) {
+    const n = entry.track?.ordinal;
+    if (!n || n <= last) return '已选 ' + entries.length + ' 集';
+    if (start && n !== last + 1) {
+      ranges.push(start === last ? String(start) : start + '–' + last);
+      start = n;
+    }
+    if (!start) start = n;
+    last = n;
+  }
+  ranges.push(start === last ? String(start) : start + '–' + last);
+  return '第 ' + ranges.join('、') + ' 集';
+}
+
 export function episodeMatch(number: number, label: string, query: string): boolean {
   const text = query.trim();
   if (!text) return true;

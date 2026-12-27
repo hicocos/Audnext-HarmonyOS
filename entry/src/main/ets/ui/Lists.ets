@@ -1,7 +1,7 @@
 import { Book, Collection, Entry, Page, Track, entryBook } from '../core/Models';
-import { catalog, episodeMatch, listCount, memberKey, missingEntries, playableEntry } from '../core/Library';
+import { catalog, episodeMatch, episodeSelection, listCount, memberKey, missingEntries, playableEntry } from '../core/Library';
 import { collectionOrder } from '../core/PlayOrder';
-import { explain, safeId } from '../core/Site';
+import { ApiError, explain, safeId } from '../core/Site';
 import { clock } from '../core/Timeline';
 import { Books } from '../model/Books';
 import { r, Route } from '../model/Reader';
@@ -9,12 +9,12 @@ import { randomId } from '../platform/Network';
 import { Cover } from './Cover';
 import { IndexSource } from './Chapters';
 import { action, caption, glyph, Glass, pill } from './Theme';
-import { backTitle, BookRow, failure, header, hint, link, loading, navRow, reach } from './Common';
+import { backTitle, bookLabel, BookRow, failure, header, hint, link, loading, navRow, reach, Segments } from './Common';
 import { ConfirmSheet, ReaderSheet } from './Drawer';
 import { AudioFavorites } from './Shelf';
 import { DownloadPicker } from './DownloadPicker';
 import { albumIds } from '../core/Downloads';
-import { albumEdge, albumOrder, moveAlbum, placeAlbum } from '../core/Orders';
+import { albumEdge, albumOrder, matchesBook, moveAlbum, offlineTitles, placeAlbum } from '../core/Orders';
 
 function asEntry(book: Book, track?: Track): Entry {
   return { item_id: book.item_id, title: book.title, track: track, media_version_id: book.media_version_id };
@@ -104,7 +104,8 @@ struct Episodes {
     const book = this.selectedBook;
     if (!book) return;
     const items = this.tracks.filter((t: Track) => this.selected.has(t.track_id)).map((t: Track) => asEntry(book, t));
-    this.pick(items);
+    if (items.length) this.pick(items);
+    else this.issue = '音频已更换，请重新选集';
   }
 
   @Builder
@@ -249,7 +250,7 @@ export struct ListPicker {
             Cover({ book: this.book }).width(54).height(54)
             Column({ space: 5 }) {
               Text(this.book.title).fontSize(16).fontWeight(600).fontColor(r.p.ink).maxLines(2)
-              caption({ text: this.entries[0]?.track ? '已选 ' + this.entries.length + ' 集' : '整本专辑', color: r.p.muted })
+              caption({ text: episodeSelection(this.entries), color: r.p.muted })
             }.layoutWeight(1).alignItems(HorizontalAlign.Start)
             if (!r.selectedTrack && r.profile?.site.collection_tracks) {
               link({ label: '修改选集', tap: () => { this.selecting = true; } })
@@ -282,12 +283,18 @@ export struct ListPicker {
   }
 }
 
+interface Choice {
+  book: Book;
+  entries: Entry[];
+}
+
 @ComponentV2
 struct AddItems {
   @Param @Require data: Books;
   @Param @Require list: Collection;
   @Event done: () => void = () => {};
-  @Local selected: Map<string, Entry[]> = new Map();
+  @Local selected: Map<string, Choice> = new Map();
+  @Local page: number = 0;
   @Local query: string = '';
   @Local rows: Book[] = [];
   @Local book?: Book;
@@ -296,84 +303,189 @@ struct AddItems {
   @Local saving: boolean = false;
   @Local cursor: string = '';
   @Local discard: boolean = false;
-  private requestId: number = 0;
+  private requestId = 0;
+  private loaded = false;
   private timer = -1;
+  private scroller = new Scroller();
+  private seen = new Set<string>();
 
-  aboutToAppear(): void {
-    this.find();
-  }
+  aboutToAppear(): void { this.find(); }
 
   aboutToDisappear(): void {
     clearTimeout(this.timer);
     this.requestId++;
   }
 
+  @Computed
+  get local(): Book[] {
+    return offlineTitles(r.copies, this.data.history).filter((b: Book) =>
+      !this.data.library || b.library_id === this.data.library);
+  }
+
+  @Computed
+  get pages(): number[] {
+    return this.local.length || this.page === 2 ? [0, 1, 2, 3] : [0, 1, 3];
+  }
+
+  @Computed
+  get labels(): string[] {
+    const names = ['书库', '在听', '已下载', '已选 ' + this.entries.length];
+    return this.pages.map((page: number) => names[page]);
+  }
+
+  @Computed
+  get visibleRows(): Book[] {
+    if (this.page === 3) return Array.from(this.selected.values()).map((row: Choice) => row.book);
+    if (this.page === 0) return this.rows;
+    const query = this.query.trim();
+    const books = this.page === 1 ? this.data.continued : this.local;
+    return query ? books.filter((book: Book) => matchesBook(book, query)) : books;
+  }
+
+  @Computed
+  get existing(): Set<string> {
+    const ids = new Set<string>();
+    for (const entry of this.list.items ?? []) {
+      if (!entry.track && !entry.source_track_id) ids.add(entry.item_id);
+    }
+    return ids;
+  }
+
+  @Computed
+  get entries(): Entry[] {
+    const next: Entry[] = [];
+    for (const choice of Array.from(this.selected.values())) {
+      for (const item of choice.entries) next.push(item);
+    }
+    return missingEntries(this.list.items ?? [], next);
+  }
+
+  private changePage(i: number): void {
+    if (this.saving || this.pages[i] === undefined || this.pages[i] === this.page) return;
+    this.page = this.pages[i];
+    this.issue = '';
+    this.scroller.scrollToIndex(0);
+    if (this.page === 0 && !this.loaded) this.find();
+  }
+
+  private search(text: string): void {
+    this.query = text.slice(0, 120);
+    clearTimeout(this.timer);
+    this.requestId++;
+    this.loaded = false;
+    this.busy = false;
+    this.rows = [];
+    this.cursor = '';
+    this.scroller.scrollToIndex(0);
+    if (!this.page) this.timer = setTimeout(() => this.find(), this.query.trim() ? 250 : 0);
+  }
+
   private async find(more: boolean = false): Promise<void> {
     const client = r.client;
-    if (!client) return;
+    if (!client || this.page !== 0 || this.saving) return;
     clearTimeout(this.timer);
     const id = ++this.requestId;
     this.busy = true;
     this.issue = '';
     const cursor = more ? this.cursor : '';
     try {
-      const result = await client.get<Page<Book>>(catalog({ text: this.query, library: this.data.library, cursor: cursor, audio: true }));
-      if (id !== this.requestId) return;
-      this.cursor = result.next_cursor && result.next_cursor !== cursor ? result.next_cursor : '';
+      if (!r.connected) throw new Error('请联网后添加站点书籍');
+      const result = await client.get<Page<Book>>(catalog({ text: this.query, library: this.data.library, cursor,
+        sort: this.query.trim() ? 'relevance' : 'title', audio: true, numbered: false }));
+      if (id !== this.requestId || client !== r.client) return;
+      if (!more) this.seen.clear();
+      if (cursor) this.seen.add(cursor);
+      this.cursor = result.next_cursor && !this.seen.has(result.next_cursor) ? result.next_cursor : '';
       const old = more ? this.rows : [];
       const ids = new Set(old.map((b: Book) => b.item_id));
-      this.rows = old.concat(result.items.filter((b: Book) => !ids.has(b.item_id)));
+      const fresh: Book[] = [];
+      for (const book of result.items) {
+        if (ids.has(book.item_id)) continue;
+        fresh.push(book);
+        ids.add(book.item_id);
+      }
+      this.rows = old.concat(fresh);
+      this.loaded = true;
     } catch (e) {
-      if (id === this.requestId) this.issue = explain(e as Error);
+      if (id === this.requestId && !this.page) this.issue = explain(e as Error);
     } finally {
       if (id === this.requestId) this.busy = false;
     }
   }
 
-  @Computed
-  get entries(): Entry[] {
-    const next: Entry[] = [];
-    for (const items of Array.from(this.selected.values())) {
-      for (const item of items) next.push(item);
-    }
-    return missingEntries(this.list.items ?? [], next);
-  }
-
   private async add(): Promise<void> {
     if (this.saving || !this.entries.length) return;
+    if (!r.connected) {
+      this.issue = '请联网后再添加到书单';
+      return;
+    }
     this.saving = true;
     try {
       const n = await this.data.append(this.list, this.entries);
       if (this.data !== r.books) return;
-      r.message(n ? '已加入 ' + n + ' 项' : '已在书单中');
+      r.message(n ? '已向「' + this.list.name + '」添加 ' + n + ' 项' : '所选内容已在书单中');
       this.done();
     } catch (e) {
-      this.issue = explain(e as Error);
+      this.issue = e instanceof ApiError && e.status === 409 ?
+        '书单刚有变化，请重试。已选书籍会追加到最新书单。' : explain(e as Error);
     } finally {
       this.saving = false;
     }
+  }
+
+  private canPick(book: Book): boolean {
+    return !!r.profile?.site.collection_tracks && book.card?.has_audio !== false;
+  }
+
+  private choose(book: Book): void {
+    if (this.saving) return;
+    if (this.canPick(book)) this.book = book;
+    else if (this.selected.has(book.item_id)) this.selected.delete(book.item_id);
+    else if (!this.existing.has(book.item_id)) this.selected.set(book.item_id, { book, entries: [asEntry(book)] });
+  }
+
+  private chooseAll(): void {
+    if (this.saving) return;
+    const next = new Map(this.selected);
+    for (const book of this.visibleRows) {
+      if (!next.has(book.item_id) && !this.existing.has(book.item_id)) {
+        next.set(book.item_id, { book, entries: [asEntry(book)] });
+      }
+    }
+    this.selected = next;
+  }
+
+  private close(): void {
+    if (this.saving) return;
+    if (this.entries.length) this.discard = true;
+    else r.panel = '';
   }
 
   @Builder
   item(b: Book) {
     Row({ space: 6 }) {
       Row({ space: 11 }) {
-        glyph({ icon: this.selected.has(b.item_id) ? $r('app.media.ic_check_circle_filled') :
-          $r('app.media.ic_radio_button_unchecked'), color: this.selected.has(b.item_id) ? r.p.primary : r.p.muted })
-        Cover({ book: b }).width(47).height(47)
+        Cover({ book: b }).width(53).height(53)
         Column({ space: 4 }) {
-          Text(b.title).fontColor(r.p.ink).fontSize(15).fontWeight(600).maxLines(2)
+          Text(b.title).fontColor(r.p.ink).fontSize(15).fontWeight(600).maxLines(1)
             .textOverflow({ overflow: TextOverflow.Ellipsis })
-          caption({ text: this.selected.get(b.item_id)?.[0].track ? '已选 ' + this.selected.get(b.item_id)!.length + ' 集' :
-            this.list.items?.some((e: Entry) => e.item_id === b.item_id && !e.track) ? '已加入整本' : '整本专辑',
-            color: r.p.muted, size: 13 })
+          if (this.selected.has(b.item_id)) {
+            caption({ text: episodeSelection(this.selected.get(b.item_id)!.entries), color: r.p.primary, size: 13 })
+          } else {
+            caption({ text: this.existing.has(b.item_id) ? '已加入整本' : bookLabel(b) || '整本专辑',
+              color: r.p.muted, size: 13 })
+          }
         }.alignItems(HorizontalAlign.Start).layoutWeight(1)
-      }.layoutWeight(1).accessibilityGroup(true).onClick(() => {
-        if (this.selected.has(b.item_id)) this.selected.delete(b.item_id);
-        else this.selected.set(b.item_id, [asEntry(b)]);
-      })
-      if (r.profile?.site.collection_tracks) { link({ label: '选集', tap: () => { this.book = b; } }) }
-    }.width('100%').padding({ top: 8, bottom: 8 })
+      }.layoutWeight(1).accessibilityGroup(true).onClick(() => this.choose(b))
+      if (this.selected.has(b.item_id)) {
+        action({ icon: $r('app.media.ic_close'), label: '取消选择' + b.title, color: r.p.primary,
+          tap: () => { if (!this.saving) this.selected.delete(b.item_id); } })
+      } else if (this.canPick(b)) {
+        link({ label: '选集', tap: () => this.choose(b) })
+      } else if (!this.existing.has(b.item_id)) {
+        action({ icon: $r('app.media.ic_add'), label: '选择专辑', color: r.p.primary, tap: () => this.choose(b) })
+      }
+    }.width('100%').padding({ top: 8, bottom: 8 }).enabled(!this.saving)
   }
 
   build() {
@@ -381,46 +493,49 @@ struct AddItems {
       ConfirmSheet({ title: '放弃已选内容？', label: '放弃', description: '已选的 ' + this.entries.length + ' 项还未添加到书单。',
         dismiss: () => { this.discard = false; }, confirm: () => { r.panel = ''; } })
     } else if (this.book) {
-      Episodes({ book: this.book, initial: this.selected.get(this.book.item_id) ?? [],
+      Episodes({ book: this.book, initial: this.selected.get(this.book.item_id)?.entries ?? [],
         existing: this.list.items ?? [], cancel: () => { this.book = undefined; },
         pick: (rows: Entry[]) => {
-          this.selected.set(rows[0].item_id, rows);
+          if (this.book && rows.length && rows[0].item_id === this.book.item_id) {
+            this.selected.set(this.book.item_id, { book: this.book, entries: rows });
+          }
           this.book = undefined;
         } })
     } else {
-      ReaderSheet({ title: '添加书籍', scroll: false, dismiss: () => {
-        if (this.saving) return;
-        if (this.entries.length) this.discard = true;
-        else r.panel = '';
-      } }) {
+      ReaderSheet({ title: this.page === 3 ? '核对已选内容' : '选择专辑', scroll: false, dismiss: () => this.close() }) {
         Column({ space: 8 }) {
-          Search({ value: this.query, placeholder: '在书库中搜索' }).fontColor(r.p.ink).backgroundColor(r.p.light)
-            .height(46).placeholderColor(r.p.muted).onChange((value: string) => {
-              this.query = value;
-              clearTimeout(this.timer);
-              this.requestId++;
-              this.timer = setTimeout(() => this.find(), 350);
-            }).onSubmit(() => this.find())
           Row() {
             Text('添加到「' + this.list.name + '」').fontColor(r.p.muted).fontSize(14).layoutWeight(1).maxLines(1)
-            link({ label: '清空', tap: () => this.selected.clear() })
-            link({ label: '选择已载入', tap: () => {
-              for (const b of this.rows) if (!this.selected.has(b.item_id)) this.selected.set(b.item_id, [asEntry(b)]);
-            } })
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+            if (this.page === 3) {
+              link({ label: '清空选择', tap: () => { if (!this.saving) this.selected.clear(); } })
+            } else {
+              link({ label: !this.page && this.cursor ? '选择已载入' : '全选', tap: () => this.chooseAll() })
+            }
           }.width('100%')
-          List() {
-            ForEach(this.rows, (book: Book) => {
+          if (this.page !== 3) {
+            Search({ value: this.query, placeholder: '搜索书名、作者或演播' }).fontColor(r.p.ink).backgroundColor(r.p.light)
+              .height(46).placeholderColor(r.p.muted).onChange((value: string) => this.search(value))
+              .onSubmit(() => this.find()).enabled(!this.saving)
+          }
+          Segments({ labels: this.labels, index: this.pages.indexOf(this.page), choose: (i: number) => this.changePage(i) })
+          List({ scroller: this.scroller }) {
+            ForEach(this.visibleRows, (book: Book) => {
               ListItem() { this.item(book) }
-            }, (book: Book) => book.item_id)
-            if (this.busy) { ListItem() { loading({}) } }
-            else if (this.cursor) { ListItem() { link({ label: '加载更多', tap: () => this.find(true) }) } }
-            else if (!this.rows.length) { ListItem() { hint({ title: '未找到书籍' }) } }
+            }, (book: Book) => this.page + '/' + book.item_id + '/' + (book.media_version_id ?? ''))
+            if (this.page === 0 && this.busy) { ListItem() { loading({}) } }
+            else if (!this.page && this.cursor) { ListItem() { link({ label: '加载更多', tap: () => this.find(true) }) } }
+            else if (!this.visibleRows.length) {
+              ListItem() { hint({ title: this.page === 3 ? '还没有选择内容' : '没有可添加的书' }) }
+            }
           }.width('100%').layoutWeight(1)
           if (this.issue) { caption({ text: this.issue, color: r.p.danger }) }
+          else { caption({ text: '按专辑选择顺序和集数顺序添加。', color: r.p.muted, size: 13 }) }
           Button(this.saving ? '正在添加' : '添加 ' + this.entries.length + ' 项').width('100%').height(47)
             .backgroundColor(r.p.primary).fontColor(r.p.onPrimary).enabled(!this.saving && !!this.entries.length)
             .onClick(() => this.add())
-        }.width('100%').height(r.height * 0.76).padding({ left: 19, right: 19, bottom: r.bottom + 16 })
+        }.width('100%').height(Math.min(r.height * 0.8, r.height - r.top - 85))
+          .padding({ left: 19, right: 19, bottom: r.bottom + 16 })
       }
     }
   }

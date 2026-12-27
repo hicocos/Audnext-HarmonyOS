@@ -376,9 +376,20 @@ export struct PlayerPanel {
     Divider().color(r.p.hairline)
     if (r.profile?.site.collection_tracks) {
       navRow({ icon: $r('app.media.ic_playlist_add'), name: '加入书单', tap: () => {
-        const track = r.player?.clock?.track(this.state.position);
-        if (!track) return;
-        r.bookPanel($$.book, 'listPicker', track.track_id);
+        const current = r.player?.snapshot;
+        const timeline = r.player?.clock;
+        if (!current?.book || current.loading || !timeline || current.book.item_id !== $$.book.item_id ||
+          current.book.media_version_id !== $$.book.media_version_id ||
+          timeline.data.media_version_id !== $$.book.media_version_id) {
+          r.message('当前音频不可用，请重试');
+          return;
+        }
+        const track = current.singleTrack ? current.chapter?.chapter_id : timeline.track(current.position).track_id;
+        if (!track || !timeline.data.tracks.some(t => t.track_id === track)) {
+          r.message('当前音频不可用，请重试');
+          return;
+        }
+        r.bookPanel({ ...current.book, timeline: timeline.data }, 'listPicker', track);
       }, detail: '仅加入当前单集' })
     }
     if (r.local($$.book.item_id)) {
