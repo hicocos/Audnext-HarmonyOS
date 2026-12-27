@@ -77,8 +77,8 @@ export struct HomePage {
   @Builder
   heading() {
     Row({ space: 8 }) {
-      if (r.width >= 340) {
-        logo({ p: r.p })
+      if (r.contentWidth >= 304 && (r.contentWidth >= 364 || r.prefs.font <= 105)) {
+        logo({ p: r.p, size: r.contentWidth < 340 ? 28 : 35 })
       } else {
         Image($r('app.media.brand')).width(35).height(35)
       }
@@ -104,7 +104,7 @@ export struct HomePage {
   }
 
   private bannerSize(): number {
-    return Math.min(164, Math.floor((r.width - 72) * 0.39));
+    return Math.min(164, Math.floor((r.contentWidth - 72) * 0.39));
   }
 
   @Builder
@@ -129,10 +129,10 @@ export struct HomePage {
         if ($$.resume && $$.book.duration_ms) { progressLine({ at: bookPosition($$.book), total: $$.book.duration_ms, p: r.p }) }
         if ($$.resume) {
           Row({ space: 4 }) {
-            pill({ text: active($$.book) ? '播放器' : r.width < 350 ? '续听' : '继续收听',
+            pill({ text: active($$.book) ? '播放器' : r.contentWidth < 350 ? '续听' : '继续收听',
               icon: active($$.book) ? $r('app.media.ic_headphones_filled') : $r('app.media.ic_play_arrow'), p: r.p,
               tap: () => r.play($$.book) })
-            if (active($$.book) && r.width > 355) {
+            if (active($$.book) && r.contentWidth > 355) {
               action({ icon: $r('app.media.ic_pause'), label: '暂停', color: r.p.primary, tap: () => { r.player?.pause(); } })
             }
           }

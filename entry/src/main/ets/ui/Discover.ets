@@ -9,7 +9,7 @@ import { active, failure, hint, loading, reach, section, strip } from './Common'
 @Builder
 export function libraryChoice(data: Books) {
   Row() {
-    Text(data.libraryName).constraintSize({ maxWidth: Math.min(150, r.width * 0.34) })
+    Text(data.libraryName).constraintSize({ maxWidth: Math.min(150, r.contentWidth * 0.34) })
       .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).fontColor(r.p.primary)
       .fontSize(14).fontWeight(FontWeight.Medium)
     glyph({ icon: $r('app.media.ic_expand_more'), color: r.p.primary, size: 18 })
@@ -24,7 +24,7 @@ struct Spotlight {
   @Param many: boolean = false;
   @Local ink: string = '';
   private get side(): number {
-    return Math.max(76, Math.min(174, (r.width - 38) * (r.width < 368 ? 0.29 : 0.34)));
+    return Math.max(76, Math.min(174, (r.contentWidth - 38) * (r.contentWidth < 368 ? 0.29 : 0.34)));
   }
 
   build() {
@@ -49,7 +49,7 @@ struct Spotlight {
           Row({ space: 9 }) {
             Button({ type: ButtonType.Capsule }) {
               Row({ space: 2 }) {
-                if (r.width > 342) {
+                if (r.contentWidth > 342) {
                   glyph({ icon: active(this.book) ? $r('app.media.ic_pause') : $r('app.media.ic_play_arrow'), color: '#144E41', size: 19 })
                 }
                 Text(active(this.book) ? '暂停' : '开听').fontSize(14).fontColor('#144E41').fontWeight(600)
@@ -124,7 +124,7 @@ export struct DiscoverPage {
                 ForEach(this.carousel(), (book: Book) => {
                   Spotlight({ book: book, many: this.carousel().length > 1, another: (): void => { this.controller.showNext(); } })
                 }, (book: Book) => book.item_id)
-              }.width('100%').height(r.width > 600 ? 226 : 192).loop(this.carousel().length > 1)
+              }.width('100%').height(r.contentWidth > 600 ? 226 : 192).loop(this.carousel().length > 1)
                 .indicator(false).itemSpace(10).duration(r.p.move ? 320 : 0).onChange((i: number) => { this.slot = i; })
               Row({ space: 7 }) {
                 ForEach(this.carousel().slice(0, 6), (book: Book, i: number) => {

@@ -4,6 +4,7 @@ import { systemShare } from '@kit.ShareKit';
 import { Book, Person, statusText } from '../core/Models';
 import { clock } from '../core/Timeline';
 import { safeId } from '../core/Site';
+import { bookAddress } from '../core/Sharing';
 import { r } from '../model/Reader';
 import { active, bookPosition, navRow, section, switchRow } from './Common';
 import { Cover } from './Cover';
@@ -21,11 +22,8 @@ struct ShareBook {
   }
 
   private address(): string {
-    let url = r.profile!.origin + '/app/#/reader/book/' + safeId(this.book.item_id);
-    if (this.include && this.book.media_version_id && this.at > 0) {
-      url += '?at_ms=' + this.at + '&version=' + safeId(this.book.media_version_id);
-    }
-    return url;
+    return bookAddress({ origin: r.profile!.origin, item: this.book.item_id, version: this.book.media_version_id,
+      at: this.include && this.at > 0 ? this.at : undefined });
   }
 
   private async copy(): Promise<void> {

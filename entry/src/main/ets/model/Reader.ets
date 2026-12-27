@@ -1,4 +1,6 @@
 import { Download, Downloads, validCopy } from '../core/Downloads';
+import { PageName, PanelName } from '../core/Navigation';
+import { BookLink } from '../core/Sharing';
 import { canDownload } from '../core/Library';
 import { AudioFiles, networkType } from '../platform/Storage';
 import { checkRelease } from '../core/Release';
@@ -23,13 +25,14 @@ import { Palette, Preferences } from '../ui/Theme';
 import { Books } from './Books';
 
 export class Route {
-  name: string;
+  name: PageName;
+  shared?: BookLink;
   arg: string;
   label: string;
   key: number;
   returnToPlayer: boolean = false;
 
-  constructor(name: string, arg: string, label: string, key: number) {
+  constructor(name: PageName, arg: string, label: string, key: number) {
     this.name = name;
     this.arg = arg;
     this.label = label;
@@ -45,6 +48,7 @@ export class Reader {
   @Trace profiles: Profile[] = [];
   @Trace prefs: Preferences = new Preferences();
   @Trace p: Palette = new Palette();
+  @Trace systemColor: number = 0x366CA8;
   @Trace pp: Palette = new Palette();
   @Trace books?: Books;
   @Trace audio: NowPlaying = emptyPlayer();
@@ -61,7 +65,8 @@ export class Reader {
   @Trace tab: number = 0;
   @Trace shelf: number = 0;
   @Trace expanded: boolean = false;
-  @Trace panel: string = '';
+  @Trace panel: PanelName = '';
+  @Trace incoming?: BookLink;
   @Trace toast: string = '';
   @Trace loginError: string = '';
   @Trace loginOrigin: string = '';
@@ -109,6 +114,7 @@ export class Reader {
 
   async boot(context: common.UIAbilityContext, win: window.Window): Promise<void> {
     this.context = context;
+    this.readSystemColor();
     this.mainWindow = win;
     this.systemDark = context.config.colorMode === ConfigurationConstant.ColorMode.COLOR_MODE_DARK;
     await win.setWindowLayoutFullScreen(true).catch(() => {});
@@ -160,12 +166,22 @@ export class Reader {
 
   updateMode(dark: boolean): void {
     this.systemDark = dark;
+    this.readSystemColor();
     this.appearance();
   }
 
+  private readSystemColor(): void {
+    try {
+      const color = this.context?.resourceManager.getColorSync($r('sys.color.ohos_id_color_emphasize'));
+      if (color !== undefined) this.systemColor = color;
+    } catch {
+      this.systemColor = 0x366CA8;
+    }
+  }
+
   private appearance(): void {
-    this.p = new Palette(this.prefs, this.systemDark);
-    this.pp = new Palette(this.prefs, this.systemDark, true);
+    this.p = new Palette(this.prefs, this.systemDark, false, this.systemColor);
+    this.pp = new Palette(this.prefs, this.systemDark, true, this.systemColor);
     this.bars();
   }
 
@@ -189,6 +205,7 @@ export class Reader {
     this.prefs.repeatCount ??= 3;
     this.prefs.effect ??= 'original';
     this.prefs.skipSilence ??= false;
+    this.prefs.sidePlayer ??= true;
     if (!rateAllowed(this.prefs.speed)) this.prefs.speed = 1;
     this.scale();
     this.appearance();
@@ -417,6 +434,8 @@ export class Reader {
     });
     this.run(() => books.start());
     this.refreshIdentity().catch(() => {});
+    if (this.incoming?.origin === profile.origin) this.receive(this.incoming);
+    else this.incoming = undefined;
   }
 
   preselect(profile: Profile): void {
@@ -551,6 +570,24 @@ export class Reader {
     return this.foreground && !this.closing;
   }
 
+  get sideAllowed(): boolean {
+    if (!this.profile || !this.prefs.sidePlayer || this.width < 830 || this.height < 430) return false;
+    const top = this.routes[this.routes.length - 1]?.name;
+    return !top || ['find', 'entity', 'collection', 'audioFavorites', 'history', 'marks', 'downloads'].includes(top);
+  }
+
+  get beside(): boolean {
+    return this.sideAllowed && (!!this.audio.book || this.audio.loading || !!this.audio.error);
+  }
+
+  get sideWidth(): number {
+    return Math.min(465, Math.max(328, Math.round(this.width * 0.4)));
+  }
+
+  get contentWidth(): number {
+    return this.beside ? this.width - this.sideWidth - 1 : this.width;
+  }
+
   background(): void {
     this.foreground = false;
     this.sync?.flush().catch(() => {});
@@ -628,8 +665,34 @@ export class Reader {
     }
   }
 
-  go(name: string, arg: string = '', label: string = ''): void {
+  receive(link: BookLink): void {
+    if (this.closing || this.busy) {
+      this.message('正在切换账号，请稍后重新打开链接');
+      return;
+    }
+    if (link.origin === this.profile?.origin) {
+      this.incoming = undefined;
+      this.go('detail', link.item, '', link);
+    } else {
+      this.incoming = link;
+      this.panel = 'sharedSite';
+    }
+  }
+
+  async acceptSite(): Promise<void> {
+    const link = this.incoming;
+    if (!link || this.busy || this.closing) return;
+    this.panel = '';
+    if (this.client) await this.leave(false);
+    this.incoming = link;
+    this.loginOrigin = link.origin;
+    this.loginName = '';
+    this.loginKey++;
+  }
+
+  go(name: PageName, arg: string = '', label: string = '', shared?: BookLink): void {
     const route = new Route(name, arg, label, ++this.routeId);
+    route.shared = shared;
     route.returnToPlayer = this.expanded;
     this.panel = '';
     this.expanded = false;
@@ -652,7 +715,10 @@ export class Reader {
 
   back(): boolean {
     if (this.busy || this.closing) return true;
-    if (this.panel) this.panel = '';
+    if (this.panel) {
+      if (this.panel === 'sharedSite') this.incoming = undefined;
+      this.panel = '';
+    }
     else if (this.expanded) this.expanded = false;
     else if (this.routes.length) {
       const route = this.routes.pop();
@@ -686,18 +752,19 @@ export class Reader {
 
   play(book: Book, at?: number): void {
     this.panel = '';
-    this.expanded = true;
+    this.expanded = this.expanded || !this.sideAllowed;
     this.bars();
-    if (this.audio.book?.item_id === book.item_id && !this.audio.error && this.audio.message !== '已听完') {
+    if (this.audio.book?.item_id === book.item_id && !this.audio.error && this.audio.message !== '已听完' &&
+      (at === undefined || book.media_version_id === this.audio.book.media_version_id)) {
       if (at !== undefined) this.player?.seek(at);
       this.player?.play();
-    } else this.player?.open(book.item_id, at);
+    } else this.player?.open(book.item_id, at, true, undefined, at !== undefined ? book.media_version_id : undefined);
   }
 
   playQueue(items: QueueItem[], index: number): void {
     if (!items.length) return;
     this.panel = '';
-    this.expanded = true;
+    this.expanded = this.expanded || !this.sideAllowed;
     this.bars();
     this.player?.playQueue(items, index);
   }
@@ -748,12 +815,12 @@ export class Reader {
 
   listenLocal(item: string): void {
     this.panel = '';
-    this.expanded = true;
+    this.expanded = this.expanded || !this.sideAllowed;
     this.bars();
     this.player?.open(item, undefined, true, 'offline');
   }
 
-  bookPanel(book: Book, panel: string = 'book', track: string = ''): void {
+  bookPanel(book: Book, panel: PanelName = 'book', track: string = ''): void {
     this.editingBook = book;
     this.selectedTrack = track;
     this.panel = panel;

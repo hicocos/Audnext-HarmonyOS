@@ -34,3 +34,17 @@ test('a rescan keeps source keys for editing and uses current track IDs for list
   assert.ok(episodeMatch(5, '海上日出', '日出'))
   assert.ok(!episodeMatch(8, '日落', '1-7'))
 })
+
+test('adaptive accents retain text contrast with very bright and dark system colors',()=>{
+  const {adaptiveColor}=require('../.cache/tests/Colors')
+  for(const rgb of [0x000000,0xffffff,0x123456,0x00ff00,0xff0000,0x0000ff,0x80aced,0x999999]) {
+    for(const dark of [true,false]){
+      const result=adaptiveColor(rgb,dark)
+      assert.match(result,/^#[0-9a-f]{6}$/i)
+      const lum=result.slice(1).match(/../g).map(x=>parseInt(x,16)/255)
+        .reduce((t,v,i)=>t+[.2126,.7152,.0722][i]*(v<=.04045?v/12.92:((v+.055)/1.055)**2.4),0)
+      if (dark) assert.ok(lum>.54 && lum<.60)
+      else assert.ok(1.05/(.05+lum)>6)
+    }
+  }
+})

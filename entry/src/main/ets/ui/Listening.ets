@@ -1,11 +1,13 @@
-import { Book, Chapter, Bookmark, Track } from '../core/Models';
+import { Book, Chapter, Bookmark, Track, people } from '../core/Models';
 import { clock, clamp, percent } from '../core/Timeline';
 import { NowPlaying } from '../core/Player';
 import { explain, safeId } from '../core/Site';
 import { r } from '../model/Reader';
 import { action, alpha, Backdrop, Glass, glyph, mix } from './Theme';
 import { Cover, coverTint } from './Cover';
-import { failure, loading } from './Common';
+import { failure, loading, progressLine } from './Common';
+import { Chapters } from './Chapters';
+import { PanelName } from '../core/Navigation';
 
 interface JacketArgs {
   book: Book;
@@ -17,7 +19,7 @@ interface SeekBarArgs {
 
 interface ToolArgs {
   label: string;
-  name: string;
+  name: PanelName;
   icon: Resource;
   enabled?: boolean;
 }
@@ -39,6 +41,7 @@ interface TrackMarks {
 @ComponentV2
 export struct ListeningPage {
   @Param @Require state: NowPlaying;
+  @Param embedded: boolean = false;
   @Local preview: number = -1;
   @Local span: number = 0;
   @Local ink: string = '';
@@ -125,7 +128,11 @@ export struct ListeningPage {
   }
 
   private get compact(): boolean {
-    return r.height - r.top - r.bottom < 670;
+    return this.embedded || r.height - r.top - r.bottom < 670;
+  }
+
+  private get shortPanel(): boolean {
+    return this.embedded && r.height - r.top - r.bottom < 500;
   }
 
   private get landscape(): boolean {
@@ -238,7 +245,7 @@ export struct ListeningPage {
             this.preview = -1;
           } else this.preview = value / 10000;
         })
-    }.width('100%').height(48).onAreaChange((_old: Area, area: Area) => { this.span = Number(area.width); })
+    }.width('100%').height(this.shortPanel ? 40 : 48).onAreaChange((_old: Area, area: Area) => { this.span = Number(area.width); })
     Row() {
       Text(clock(this.at($$.c) - $$.c.start_ms)).fontSize(13).fontColor(r.pp.muted)
       Blank()
@@ -247,7 +254,7 @@ export struct ListeningPage {
         .onClick(() => r.settings(p => { p.remaining = !p.remaining; }))
       Blank()
       Text(clock($$.c.end_ms - $$.c.start_ms)).fontSize(13).fontColor(r.pp.muted)
-    }.width('100%').height(32)
+    }.width('100%').height(this.shortPanel ? 24 : 32)
   }
 
   @Builder
@@ -264,7 +271,7 @@ export struct ListeningPage {
             LoadingProgress().width('92%').height('92%').color(r.pp.onPrimary)
           }
         }
-      }.width(this.compact || r.width < 350 ? 62 : 74).aspectRatio(1).padding(0)
+      }.width(this.shortPanel ? 54 : this.compact || r.width < 350 ? 62 : 74).aspectRatio(1).padding(0)
         .backgroundColor(r.pp.primary).linearGradient({ angle: 170, colors: [['#29FFFFFF', 0], ['#00FFFFFF', 0.4],
           ['#00FFFFFF', 0.75], ['#18FFFFFF', 1]] })
         .shadow({ radius: 11, offsetY: 4, color: alpha(r.pp.primary, 0.3) })
@@ -272,8 +279,8 @@ export struct ListeningPage {
         .onClick(() => { r.player?.toggle(); })
       action({ icon: $r('app.media.ic_fast_forward'), label: '快进 ' + r.prefs.forward + ' 秒', color: r.pp.ink, tap: () => this.jump(true), size: 26 })
       action({ icon: $r('app.media.ic_skip_next'), label: '下一章', color: r.pp.ink, tap: () => { r.player?.chapter(true); }, size: 26 })
-    }.width('100%').justifyContent(FlexAlign.SpaceBetween).margin({ top: this.compact ? 11 : 22,
-      bottom: this.compact ? 12 : 25 })
+    }.width('100%').justifyContent(FlexAlign.SpaceBetween).margin({ top: this.shortPanel ? 7 : this.compact ? 11 : 22,
+      bottom: this.shortPanel ? 7 : this.compact ? 12 : 25 })
   }
 
   @Builder
@@ -292,7 +299,9 @@ export struct ListeningPage {
         Text($$.c.title || this.state.book?.title).fontColor(r.pp.ink).fontSize(this.compact ? 19 : 22)
           .fontWeight(FontWeight.Bold).maxLines(2).lineHeight(29).textOverflow({ overflow: TextOverflow.Ellipsis })
           .textAlign(TextAlign.Center).onClick(() => { r.panel = 'chapters'; })
-        Text(this.detail($$.c)).fontColor(r.pp.muted).fontSize(13).lineHeight(21).margin({ top: 7 })
+        if (!this.shortPanel) {
+          Text(this.detail($$.c)).fontColor(r.pp.muted).fontSize(13).lineHeight(21).margin({ top: 7 })
+        }
         if (this.state.timerAt || this.state.timerEnd) {
           Text(this.state.timerAt ? '定时 · ' + clock(r.seconds * 1000) :
             '听至 ' + clock(this.state.timerEnd) + ' 后暂停').fontColor(r.pp.primary)
@@ -346,7 +355,78 @@ export struct ListeningPage {
     }
   }
 
-  build() {
+  private get directory(): boolean {
+    return r.height - r.top - r.bottom >= 710 && r.prefs.font <= 120 && !this.state.error &&
+      this.state.repeatA < 0 && !!r.player?.clock && !r.prefs.bedtime;
+  }
+
+  private get panelArt(): number {
+    const height = r.height - r.top - r.bottom;
+    if (this.shortPanel) return 55;
+    return this.directory ? clamp(height * 0.14, 90, Math.min(164, r.sideWidth * 0.31)) :
+      clamp(height - 395, 72, Math.min(248, r.sideWidth * 0.7));
+  }
+
+  @Builder
+  panelBook($$: BodyArgs) {
+    if (this.directory || this.panelArt < 145) {
+      Row({ space: 13 }) {
+        Cover({ book: $$.book, radius: 15 }).width(this.panelArt).height(this.panelArt)
+        Column({ space: 5 }) {
+          Text($$.book.title).fontSize(19).lineHeight(25).fontWeight(700).fontColor(r.pp.ink)
+            .maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
+          Text(people($$.book) || people($$.book, true)).fontSize(14).fontColor(r.pp.muted)
+            .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+          progressLine({ at: this.state.position, total: this.state.duration, p: r.pp })
+        }.alignItems(HorizontalAlign.Start).layoutWeight(1)
+      }.width('100%').padding(this.shortPanel ? 8 : 11).borderRadius(20).backgroundColor(r.pp.selected)
+        .accessibilityGroup(true).onClick(() => r.go('detail', $$.book.item_id))
+    } else {
+      Cover({ book: $$.book, radius: 21, large: true }).width(this.panelArt).height(this.panelArt)
+        .onClick(() => r.go('detail', $$.book.item_id))
+      Text($$.book.title).fontSize(14).fontColor(r.pp.muted).margin({ top: 12 })
+        .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+    }
+    Row().height(this.shortPanel ? 8 : 16)
+    this.controls({ c: $$.chapter })
+    Row().height(10)
+  }
+
+  @Builder
+  sidebar() {
+    Column() {
+      Row() {
+        Text(this.state.message === '已听完' ? '播放完毕' : this.state.playing ? '正在收听' : '播放器')
+          .fontSize(17).fontWeight(700).fontColor(r.pp.primary).layoutWeight(1)
+        action({ icon: $r('app.media.ic_open_in_full'), label: '展开播放器', color: r.pp.ink, tap: () => r.expand(false) })
+        action({ icon: $r('app.media.ic_close'), label: '关闭播放器', color: r.pp.ink, tap: () => { r.player?.stop(); } })
+      }.height(this.shortPanel ? 48 : 58).width('100%')
+      if (this.state.book && this.state.chapter) {
+        if (this.directory) {
+          this.panelBook({ book: this.state.book, chapter: this.state.chapter })
+          Divider().color(r.p.hairline).margin({ top: 5, bottom: 9 })
+          Column() {
+            Chapters({ book: this.state.book, time: r.player!.clock!, at: this.state.position,
+              inPlayer: true, marks: this.marks })
+          }.layoutWeight(1).width('100%')
+        } else {
+          Scroll() {
+            Column() {
+              this.panelBook({ book: this.state.book, chapter: this.state.chapter })
+            }.width('100%')
+          }.width('100%').layoutWeight(1).scrollBar(BarState.Off)
+        }
+      } else if (this.state.error) {
+        failure({ message: this.state.error, retry: () => { r.player?.play(); } })
+      } else {
+        loading({ label: this.state.message || '正在准备音频' })
+      }
+    }.padding({ top: r.top, bottom: r.bottom + 10, left: 17, right: 17 }).width('100%').height('100%')
+      .attributeModifier(new Glass(r.pp, r.pp.glass ? 26 : 0, r.pp.clear ? alpha(r.pp.surface, 0.52) : r.pp.surface))
+  }
+
+  @Builder
+  fullScreen() {
     Stack() {
       Backdrop({ p: r.pp, wash: r.pp.dark ? 0.4 : 0.62 })
       if (r.pp.clear && !r.pp.night && this.state.book) {
@@ -380,5 +460,10 @@ export struct ListeningPage {
         .padding({ top: r.top, bottom: r.bottom })
     }.width('100%').height('100%').backgroundColor(r.pp.paper).clip(true)
       .gesture(PanGesture({ direction: PanDirection.Down, distance: 88 }).onActionEnd(() => r.back()))
+  }
+
+  build() {
+    if (this.embedded) { this.sidebar() }
+    else { this.fullScreen() }
   }
 }

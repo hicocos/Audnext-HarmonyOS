@@ -8,6 +8,8 @@ import { action, alpha, caption, Glass, glyph, mix, pill } from './Theme';
 import { active, BookRow, failure, hint, loading, progressLine, reach, Segments } from './Common';
 import { Cover, coverTint } from './Cover';
 import { Chapters } from './Chapters';
+import { PanelName } from '../core/Navigation';
+import { BookLink, sharedPosition } from '../core/Sharing';
 
 interface BarArgs {
   book: Book;
@@ -40,6 +42,8 @@ export struct DetailPage {
   @Param @Require item: string;
   @Param @Require data: Books;
   @Param generation: number = 0;
+  @Param @Require shared: BookLink | undefined;
+  @Local hideLink: boolean = false;
   @Local book?: Book;
   @Local time?: BookClock;
   @Local error: string = '';
@@ -177,7 +181,7 @@ export struct DetailPage {
     return Math.max(245, r.height - reach() - this.headerHeight - 64);
   }
 
-  private more(book: Book, panel: string): void {
+  private more(book: Book, panel: PanelName): void {
     r.bookPanel(book, panel);
   }
 
@@ -240,10 +244,10 @@ export struct DetailPage {
 
   @Builder
   stats($$: StatsArgs) {
-    Row({ space: 8 }) {
+    Row({ space: r.width < 360 ? 3 : 8 }) {
       Column({ space: 4 }) {
         Text('全 ' + $$.time.sections.length + ' 章  ·  ' + clock($$.time.data.duration_ms))
-          .fontColor(r.p.ink).fontSize(14).fontWeight(600).maxLines(2)
+          .fontColor(r.p.ink).fontSize(r.width < 360 ? 13 : 14).fontWeight(600).maxLines(2)
         if (this.current() > 0) {
           Text(($$.time.index(this.current()) >= 0 ? '听至第 ' + ($$.time.index(this.current()) + 1) + ' 章  ·  ' : '听至 ') +
             clock(this.current())).fontSize(13).fontColor(r.p.muted)
@@ -255,7 +259,8 @@ export struct DetailPage {
           label: r.local(this.item) ? '本机副本' : '下载整书', color: r.p.primary, tap: () => r.download($$.book) })
       }
       if (r.playableCopy($$.book) || ($$.book.permissions?.play && !statusText($$.book) && r.profile?.site.web_playback !== false)) {
-        pill({ text: active($$.book) ? '正在收听' : this.current() ? '继续收听' : '开始收听',
+        pill({ text: r.width < 360 ? active($$.book) ? '播放中' : this.current() ? '续听' : '开听' :
+          active($$.book) ? '正在收听' : this.current() ? '继续收听' : '开始收听',
           icon: $r('app.media.ic_play_arrow'), p: r.p, tap: () => r.play($$.book) })
       }
     }.width('100%').padding({ left: 12, right: 12, top: 11, bottom: 11 })
@@ -348,6 +353,22 @@ export struct DetailPage {
   }
 
   @Builder
+  sharedTime($$: AlbumArgs) {
+    Row({ space: 8 }) {
+      if (this.shared && sharedPosition(this.shared, $$.book.timeline) !== undefined) {
+        Text('分享位置 · ' + clock(this.shared.at!)).fontSize(14).fontColor(r.p.ink).layoutWeight(1)
+        if (r.playableCopy($$.book) || ($$.book.permissions?.play && !statusText($$.book) && r.profile?.site.web_playback !== false)) {
+          Button('从这里听').fontColor(r.p.primary).fontSize(14).backgroundColor(Color.Transparent)
+            .onClick(() => r.play($$.book, this.shared!.at))
+        }
+      } else {
+        Text('音频版本已变化，分享位置已失效').fontSize(14).fontColor(r.p.muted).layoutWeight(1)
+      }
+      action({ icon: $r('app.media.ic_close'), label: '关闭分享位置', color: r.p.ink, tap: () => { this.hideLink = true; } })
+    }.width('100%').backgroundColor(r.p.selected).borderRadius(19).padding({ left: 13 }).margin({ top: 8 })
+  }
+
+  @Builder
   album($$: AlbumArgs) {
     Scroll(this.overview) {
       Column() {
@@ -374,6 +395,7 @@ export struct DetailPage {
                 .scrollBar(BarState.Off).margin({ top: 12 })
             }
             if ($$.book.description?.trim()) { this.summary({ text: $$.book.description!.trim() }) }
+            if (!this.hideLink && this.shared?.at !== undefined) { this.sharedTime({ book: $$.book }) }
             if (this.time) {
               Column() {
                 Segments({ labels: ['目录', '书签', '相关作品'], index: this.tab, choose: (i: number) => {

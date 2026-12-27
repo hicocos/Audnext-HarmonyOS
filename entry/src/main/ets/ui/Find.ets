@@ -1,6 +1,7 @@
 import { Book, Entity } from '../core/Models';
 import { CatalogWindow, Query, readPage } from '../core/Library';
 import { explain } from '../core/Site';
+import { parseBookLink } from '../core/Sharing';
 import { Books } from '../model/Books';
 import { r, Route } from '../model/Reader';
 import { Glass, action, caption, glyph } from './Theme';
@@ -73,6 +74,7 @@ export struct FindPage {
 
   private remember(clear: boolean = false): void {
     const text = this.query.trim();
+    if (!clear && (text.includes('://') || text.length > 120)) return;
     if (!text && !clear) return;
     this.words = clear ? [] : [text].concat(this.words.filter((w: string) => w !== text)).slice(0, 12);
     r.db?.write(r.client!.owner, 'search', this.data.library, this.words);
@@ -84,6 +86,19 @@ export struct FindPage {
     ++this.request;
     this.books = [];
     this.people = [];
+    if (text.includes('://')) {
+      this.busy = false;
+      this.next = '';
+      this.total = 0;
+      this.trail = [];
+      const link = parseBookLink(text);
+      this.error = link ? '' : '请粘贴完整的 Audnext 书籍详情链接';
+      if (link && immediate) {
+        this.query = '';
+        r.receive(link);
+      }
+      return;
+    }
     this.busy = true;
     if (immediate) this.load([]);
     else this.delayed = setTimeout(() => this.load([]), 330);
@@ -94,6 +109,15 @@ export struct FindPage {
     const request = ++this.request;
     const api = r.client;
     if (!api) return;
+    if (this.query.includes('://')) {
+      this.busy = false;
+      return;
+    }
+    if (this.query.trim().length > 120) {
+      this.busy = false;
+      this.error = '搜索词不能超过 120 个字符';
+      return;
+    }
     this.busy = true;
     this.error = '';
     const category = this.entity() ? this.route.arg.split('/')[0] : fields[this.scope];
@@ -143,7 +167,7 @@ export struct FindPage {
       glyph({ icon: $r('app.media.ic_search'), color: r.p.muted, size: 21 })
       TextInput({ text: this.query, placeholder: this.scope ? '搜索' + scopes[this.scope] : '搜索书名、作者或演播者' })
         .fontSize(15).fontColor(r.p.ink).placeholderFont({ size: 15 }).placeholderColor(r.p.muted)
-        .caretColor(r.p.primary).backgroundColor(Color.Transparent).layoutWeight(1).padding(0).maxLength(120)
+        .caretColor(r.p.primary).backgroundColor(Color.Transparent).layoutWeight(1).padding(0).maxLength(3000)
         .enterKeyType(EnterKeyType.Search).height(46)
         .onFocus(() => { this.focused = true; })
         .onBlur(() => { setTimeout(() => { this.focused = false; }, 150); })
@@ -154,6 +178,10 @@ export struct FindPage {
       }
     }.width('100%').constraintSize({ minHeight: 50 }).padding({ left: 14, right: 4 })
       .attributeModifier(new Glass(r.p, 27, r.p.clear ? (r.p.dark ? '#78334441' : '#70FFFFFF') : r.p.surface))
+    if (parseBookLink(this.query)) {
+      Button('打开分享的书籍').width('100%').height(46).margin({ top: 10 })
+        .backgroundColor(r.p.selected).fontColor(r.p.primary).onClick(() => this.search(this.query, true))
+    }
     if (this.focused && !this.query && this.words.length) {
       section({ title: '最近搜索', label: '清空', more: () => this.remember(true) })
       Scroll() {
@@ -173,7 +201,7 @@ export struct FindPage {
   @Builder
   sortItem($$: SortItemArgs) {
     Row({ space: 3 }) {
-      if (this.sort === $$.key && r.width > 350 && !this.query) {
+      if (this.sort === $$.key && r.contentWidth > 350 && !this.query) {
         glyph({ icon: $r('app.media.ic_sort'), color: r.p.primary, size: 16 })
       }
       Text($$.name).fontColor(this.sort === $$.key ? r.p.primary : r.p.ink)
@@ -224,7 +252,9 @@ export struct FindPage {
   results() {
     Scroll(this.scroller) {
       Column() {
-        if (this.error) { failure({ message: this.error, retry: () => this.load(this.trail) }) }
+        if (this.query.includes('://')) {
+          hint({ title: this.error || '已识别 Audnext 书籍链接', message: this.error ? '链接只应包含站点、书目和可选的分享位置。' : '打开后可以查看详情和分享位置。' })
+        } else if (this.error) { failure({ message: this.error, retry: () => this.load(this.trail) }) }
         else if (this.busy && !this.books.length && !this.people.length) { loading({}) }
         else if (!this.books.length && !this.people.length) {
           hint({ title: '没有找到匹配的' + scopes[this.scope], message: '试试其他关键词或书库。', icon: $r('app.media.ic_search_off') })

@@ -1,4 +1,6 @@
 
+import { adaptiveColor } from '../core/Colors';
+
 interface GlyphArgs {
   icon: Resource;
   color: string;
@@ -32,6 +34,7 @@ interface PillArgs {
 }
 export class Preferences {
   homeActions?: string[];
+  sidePlayer: boolean = true;
   liquid: boolean = true;
   mode: number = 0;
   accent: number = 0;
@@ -68,7 +71,7 @@ export class Preferences {
 
 export const swatches: string[] = ['#00695C', '#175E95', '#6950A3', '#944927'];
 const moonlight: string[] = ['#83DCC6', '#92CAFF', '#CDBAFF', '#FFB58F'];
-export const accents: string[] = ['松绿', '海蓝', '紫藤', '秋枫'];
+export const accents: string[] = ['松绿', '海蓝', '紫藤', '秋枫', '系统'];
 
 export function alpha(color: string, opacity: number): string {
   return '#' + Math.round(255 * Math.max(0, Math.min(1, opacity))).toString(16).padStart(2, '0') + color.slice(-6);
@@ -104,7 +107,8 @@ export class Palette {
   orange: string;
   night: boolean;
 
-  constructor(p: Preferences = new Preferences(), systemDark: boolean = false, player: boolean = false) {
+  constructor(p: Preferences = new Preferences(), systemDark: boolean = false, player: boolean = false,
+    systemColor: number = 0x366CA8) {
     const bed = p.bedtime && player;
     const dark = bed || p.mode === 2 || (p.mode === 0 && systemDark);
     this.night = bed || (dark && p.black);
@@ -114,7 +118,8 @@ export class Palette {
     this.move = !p.reduce;
     this.ink = bed ? '#DFD4C9' : dark ? '#E5F2EC' : '#162D28';
     this.muted = bed ? '#B7AB9F' : dark ? (p.liquid ? '#BCD5CC' : '#A7BEB6') : (p.liquid ? '#3C514B' : '#596D67');
-    const accent = (dark ? moonlight : swatches)[p.accent] ?? swatches[0];
+    const accent = p.accent === 4 ? adaptiveColor(systemColor, dark) :
+      (dark ? moonlight : swatches)[p.accent] ?? swatches[0];
     this.primary = bed ? '#E1B483' : p.liquid && !dark ? mix(accent, this.ink, 0.12) : accent;
     this.onPrimary = bed ? '#30200F' : dark ? '#00382F' : '#FFFFFF';
     this.word = mix(this.primary, this.muted, 0.25);
@@ -155,6 +160,14 @@ export class Glass implements AttributeModifier<CommonAttribute> {
         ['#00FFFFFF', 0.68], [p.clear ? '#11184E4C' : '#00000000', 0.89], [glow, 1]] })
       .border({ width: p.clear ? 1.05 : 0.6, color: ring, radius: this.radius })
       .shadow({ radius: p.clear ? 10 : 0, offsetY: 2.5, color: p.clear ? '#20244F52' : '#00000000' })
+  }
+
+  applyPressedAttribute(attr: CommonAttribute): void {
+    const p = this.colors;
+    if (!p.move || !p.glass) return;
+    attr.linearGradient({ angle: 160, colors: [[p.dark ? '#32FFFFFF' : '#74FFFFFF', 0],
+      [alpha(p.primary, 0.09), 0.64], [p.dark ? '#20FFFFFF' : '#60FFFFFF', 1]] })
+      .shadow({ radius: 5, offsetY: 1, color: '#18244F52' })
   }
 }
 
@@ -212,7 +225,7 @@ export function action($$: ActionArgs) {
 export function logo($$: LogoArgs) {
   Row({ space: 6 }) {
     Image($r('app.media.brand')).width(($$.size ?? 35)).height(($$.size ?? 35)).draggable(false)
-    Text('Audnext').fontSize(23).fontWeight(600).letterSpacing(-1.0)
+    Text('Audnext').fontSize(($$.size ?? 35) < 33 ? 20 : 23).fontWeight(600).letterSpacing(-1.0)
       .fontColor($$.p.word).maxLines(1)
   }
 }

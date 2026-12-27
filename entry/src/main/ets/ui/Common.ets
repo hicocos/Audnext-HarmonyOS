@@ -71,11 +71,11 @@ interface TilesArgs {
 }
 
 export function columns(): number {
-  return Math.max(r.width < 335 ? 2 : 3, Math.min(6, Math.floor((r.width - 38) / 109)));
+  return Math.max(r.contentWidth < 335 ? 2 : 3, Math.min(6, Math.floor((r.contentWidth - 38) / 109)));
 }
 
 export function tileWidth(): number {
-  return (r.width - 38 - (columns() - 1) * 12) / columns();
+  return (r.contentWidth - 38 - (columns() - 1) * 12) / columns();
 }
 
 export function reach(): number {

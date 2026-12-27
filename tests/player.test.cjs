@@ -510,3 +510,11 @@ test('per-title speed loads before playback, and unsupported custom intervals ar
     assert.equal(output.rate,n/20)
   }
 })
+
+test('a link or bookmark cannot resume against a different media version', async()=>{
+  const {player, output, requests} = setup()
+  await player.open('book', 78000, true, undefined, 'outdated')
+  assert.match(player.snapshot.error, /音频版本/)
+  assert.equal(output.sources.length,0)
+  assert.ok(!requests.some(req => req.url.endsWith('/playback/sessions')))
+})

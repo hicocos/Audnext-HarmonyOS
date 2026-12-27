@@ -17,7 +17,7 @@ import { DetailPage } from './Detail';
 import { r, Route } from '../model/Reader';
 import { FindPage } from './Find';
 import { Backdrop } from './Theme';
-import { header } from './Common';
+import { header, hint } from './Common';
 
 @ComponentV2
 export struct RoutePage {
@@ -31,7 +31,7 @@ export struct RoutePage {
         if ((this.route.name === 'find' || this.route.name === 'entity') && r.books) {
           FindPage({ data: r.books, route: this.route })
         } else if (this.route.name === 'detail' && r.books) {
-          DetailPage({ item: this.route.arg, data: r.books, generation: r.foregroundId })
+          DetailPage({ item: this.route.arg, data: r.books, generation: r.foregroundId, shared: this.route.shared })
         } else if (this.route.name === 'settings') {
           SettingsPage({ start: this.route.arg === 'playback' ? 1 : this.route.arg === 'network' ? 3 : 0 })
         } else if (this.route.name === 'about') {
@@ -73,7 +73,8 @@ export struct RoutePage {
         } else if ((this.route.name === 'collection' || this.route.name === 'audioFavorites') && r.books) {
           CollectionPage({ data: r.books, route: this.route })
         } else {
-          header({ title: this.route.label })
+          header({ title: this.route.label || 'Audnext' })
+          hint({ title: '页面已失效', message: '请返回后重新打开，或检查当前登录账号。' })
         }
       }.width('100%').height('100%').padding({ top: ['detail', 'collection', 'audioFavorites'].includes(this.route.name) ? 0 : r.top })
     }.width('100%').height('100%')

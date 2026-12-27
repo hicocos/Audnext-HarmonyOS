@@ -1,10 +1,13 @@
 import { r } from '../model/Reader';
+import { PageName } from '../core/Navigation';
 import { alpha, caption, Glass, glyph } from './Theme';
 import { link } from './Common';
 import { ReaderSheet } from './Drawer';
 
+type ShortcutName = PageName | 'inProgress' | 'favorites' | 'lists';
+
 interface Shortcut {
-  key: string;
+  key: ShortcutName;
   label: string;
   icon: Resource;
 }
@@ -43,9 +46,10 @@ export function shortcutLabel(): string {
   return selected().map((item: Shortcut) => item.label).join('、') || '已隐藏';
 }
 
-function openShortcut(name: string): void {
-  const index = ['inProgress', 'favorites', 'lists'].indexOf(name);
-  if (index >= 0) r.select(3, index);
+function openShortcut(name: ShortcutName): void {
+  if (name === 'inProgress') r.select(3);
+  else if (name === 'favorites') r.select(3, 1);
+  else if (name === 'lists') r.select(3, 2);
   else r.go(name);
 }
 

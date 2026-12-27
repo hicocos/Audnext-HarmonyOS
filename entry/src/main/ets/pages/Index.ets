@@ -29,27 +29,35 @@ struct Index {
   build() {
     Stack({ alignContent: Alignment.Bottom }) {
       Backdrop({ p: r.p, wash: r.profile ? (r.p.dark ? 0.59 : 0.68) : 0 })
-      if (r.profile && r.books) {
-        Column() {
-          if (r.tab === 1) { DiscoverPage({ data: r.books }) }
-          else if (r.tab === 3) { ShelfPage({ data: r.books }) }
-          else if (r.tab === 4) { ProfilePage({ profile: r.profile }) }
-          else { HomePage({ data: r.books }) }
-        }.width('100%').height('100%').padding({ top: r.top })
+      Row() {
+        Stack({ alignContent: Alignment.Bottom }) {
+          if (r.profile && r.books) {
+            Column() {
+              if (r.tab === 1) { DiscoverPage({ data: r.books }) }
+              else if (r.tab === 3) { ShelfPage({ data: r.books }) }
+              else if (r.tab === 4) { ProfilePage({ profile: r.profile }) }
+              else { HomePage({ data: r.books }) }
+            }.width('100%').height('100%').padding({ top: r.top })
 
-      } else {
-        ForEach([r.loginKey], (_key: number) => {
-          Login()
-        }, (key: number) => String(key))
-      }
-      ForEach(r.routes, (route: Route) => {
-        RoutePage({ route: route })
-          .transition(TransitionEffect.translate({ x: r.p.move ? 48 : 0 }).combine(TransitionEffect.OPACITY)
-            .animation({ duration: r.p.move ? 160 : 0, curve: Curve.EaseOut }))
-      }, (route: Route) => String(route.key))
-      if (r.profile && r.books && !r.panel && r.routes[r.routes.length - 1]?.name !== 'captions') {
-        Dock()
-      }
+          } else {
+            ForEach([r.loginKey], (_key: number) => {
+              Login()
+            }, (key: number) => String(key))
+          }
+          ForEach(r.routes, (route: Route) => {
+            RoutePage({ route: route })
+              .transition(TransitionEffect.translate({ x: r.p.move ? 48 : 0 }).combine(TransitionEffect.OPACITY)
+                .animation({ duration: r.p.move ? 160 : 0, curve: Curve.EaseOut }))
+          }, (route: Route) => String(route.key))
+          if (r.profile && r.books && !r.panel && r.routes[r.routes.length - 1]?.name !== 'captions') {
+            Dock()
+          }
+        }.layoutWeight(1).height('100%')
+        if (r.beside) {
+          Divider().vertical(true).strokeWidth(1).height('100%').color(r.p.hairline)
+          ListeningPage({ state: r.audio, embedded: true }).width(r.sideWidth).height('100%')
+        }
+      }.width('100%').height('100%')
       if (r.panel === 'library' && r.books) {
         ReaderSheet({ title: '选择书库' }) {
           option({ text: '全部书库', selected: !r.books!.library, choose: () => { r.books?.setLibrary(''); r.panel = ''; } })
@@ -65,12 +73,18 @@ struct Index {
         ListeningPage({ state: r.audio })
           .transition(TransitionEffect.move(TransitionEdge.BOTTOM).animation({ duration: r.p.move ? 315 : 0, curve: Curve.EaseOut }))
       }
-      if ((r.expanded || r.panel === 'sound') && playerPanel(r.panel)) {
+      if ((r.expanded || r.beside || r.panel === 'sound') && playerPanel(r.panel)) {
         PlayerPanel({ state: r.audio, panel: r.panel })
       }
       settingDialog()
       aboutDialog()
       downloadDialogs()
+      if (r.panel === 'sharedSite' && r.incoming) {
+        ConfirmSheet({ title: r.profile ? '来自另一站点的书籍' : '打开分享的书籍',
+          description: '这本书属于 ' + r.incoming.origin + '，请核对站点地址并使用对应账号登录。',
+          danger: false, label: r.profile ? '切换站点' : '填写地址',
+          dismiss: () => { r.incoming = undefined; r.panel = ''; }, confirm: () => r.run(() => r.acceptSite()) })
+      }
       if (r.panel === 'logout' && r.profile) {
         ConfirmSheet({ title: '退出当前账号？', description: '停止播放，保留本机文件和待同步记录。', label: '退出',
           confirm: () => r.run(() => r.leave(true)) })

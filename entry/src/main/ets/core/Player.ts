@@ -273,10 +273,10 @@ export class Player {
     });
   }
 
-  open(itemId: string, at?: number, start: boolean = true, source?: 'offline' | 'online'): Promise<void> {
+  open(itemId: string, at?: number, start: boolean = true, source?: 'offline' | 'online', version?: string): Promise<void> {
     this.queue = [];
     this.queueIndex = -1;
-    return this.openEntry({ itemId, at, source }, start);
+    return this.openEntry({ itemId, at, source, version }, start);
   }
 
   playQueue(items: QueueItem[], index: number = 0): Promise<void> {
@@ -333,6 +333,7 @@ export class Player {
       }
       if (id !== this.generation) return;
       if (book.item_id !== entry.itemId) throw new Error('书目信息与本次请求不匹配');
+      if (entry.version && entry.version !== book.media_version_id) throw new Error('音频版本已变化，请重新选择收听位置');
       this.now.book = book;
       this.emit();
       const track = entry.track ? book.timeline?.tracks.find(t => t.track_id === entry.track) : undefined;

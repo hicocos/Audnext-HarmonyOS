@@ -1,4 +1,5 @@
 import { effectLabel } from '../core/AudioSettings';
+import { adaptiveColor } from '../core/Colors';
 import { SpeedOptions } from './Sound';
 import { r } from '../model/Reader';
 import { accents, swatches, alpha, glyph, Glass, caption } from './Theme';
@@ -51,8 +52,10 @@ export function appearanceOptions() {
     material({ glass: false, selected: !r.prefs.liquid })
   }.width('100%').padding({ top: 9, bottom: 9 })
   if (r.prefs.liquid) {
-    switchRow({ title: '降低透明度', checked: r.prefs.solid, toggle: (v: boolean) => r.settings(p => { p.solid = v; }) })
-    switchRow({ title: '减弱动效', checked: r.prefs.reduce, toggle: (v: boolean) => r.settings(p => { p.reduce = v; }) })
+    switchRow({ title: '降低透明度', note: '使用实色背景，提高文字对比度',
+      checked: r.prefs.solid, toggle: (v: boolean) => r.settings(p => { p.solid = v; }) })
+    switchRow({ title: '减弱动效', note: '关闭玻璃的弹性和跟手高光',
+      checked: r.prefs.reduce, toggle: (v: boolean) => r.settings(p => { p.reduce = v; }) })
   }
   Row().height(10)
   Segments({ labels: ['跟随系统', '浅色', '深色'], index: r.prefs.mode,
@@ -113,14 +116,16 @@ export struct SettingsPage {
           Column({ space: 6 }) {
             Stack() {
               if (r.prefs.accent === i) { glyph({ icon: $r('app.media.ic_check'), color: '#FFFFFF', size: 22 }) }
-            }.width(35).height(35).borderRadius(19).backgroundColor(swatches[i])
+            }.width(35).height(35).borderRadius(19).backgroundColor(i === 4 ? adaptiveColor(r.systemColor, false) : swatches[i])
             caption({ text: name, color: r.prefs.accent === i ? r.p.primary : r.p.muted })
-          }.width(54).padding({ top: 6, bottom: 6 }).accessibilityGroup(true)
+          }.width(Math.min(54, (r.contentWidth - 88) / 5)).padding({ top: 6, bottom: 6 }).accessibilityGroup(true)
             .onClick(() => r.settings(p => { p.accent = i; }))
         }, (name: string) => name)
       }.padding({ top: 9, bottom: 9 })
       switchRow({ title: '深色模式使用纯黑背景', checked: r.prefs.black, toggle: (v: boolean) => r.settings(p => { p.black = v; }) })
       switchRow({ title: '夜间播放器', checked: r.prefs.bedtime, toggle: (v: boolean) => r.settings(p => { p.bedtime = v; }) })
+      switchRow({ title: '大屏侧边播放器', note: '在宽屏上浏览书库时并排显示播放器',
+        checked: r.prefs.sidePlayer, toggle: (v: boolean) => r.settings(p => { p.sidePlayer = v; }) })
       Divider().color(r.p.hairline).margin({ top: 8, bottom: 8 })
       if (r.adjustable) {
         Row() {
