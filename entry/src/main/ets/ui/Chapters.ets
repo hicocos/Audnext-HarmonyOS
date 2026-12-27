@@ -35,6 +35,7 @@ export struct Chapters {
   @Local reverse: boolean = false;
   @Local onlyMarked: boolean = false;
   @Local count: number = 0;
+  @Local toolbarWidth: number = 320;
   @Local firstVisible: number = 0;
   @Local lastVisible: number = -1;
   @Local grouped: boolean = false;
@@ -61,6 +62,7 @@ export struct Chapters {
       const index = this.time.index(m.position.book_ms);
       if (index >= 0) this.markers.set(index, (this.markers.get(index) ?? '') + ' ' + m.note);
     }
+    if (!this.markers.size) this.onlyMarked = false;
     this.filterRows();
   }
 
@@ -108,8 +110,28 @@ export struct Chapters {
   }
 
   private current(i: number): boolean {
-    return r.audio.playing && r.audio.book?.item_id === this.book.item_id &&
+    return r.audio.playing && !r.audio.loading && !r.audio.error && r.audio.book?.item_id === this.book.item_id &&
       r.audio.book?.media_version_id === this.time.data.media_version_id && this.time.index(this.at) === i;
+  }
+
+  private get compact(): boolean {
+    const scale = r.prefs.font > 0 ? r.prefs.font / 100 : r.context?.config.fontSizeScale ?? 1;
+    return this.toolbarWidth < 322 || scale > 1.15 || this.markers.size > 0;
+  }
+
+  private get canLocate(): boolean {
+    return (this.at > 0 || this.inPlayer || (this.book.item_id === r.audio.book?.item_id &&
+      this.time.data.media_version_id === r.audio.book?.media_version_id)) && this.time.index(this.at) >= 0;
+  }
+
+  private firstMatch(): void {
+    this.grouped = false;
+    this.filterRows();
+    if (this.query.trim() || this.onlyMarked) this.reveal();
+    clearTimeout(this.timer);
+    this.timer = setTimeout(() => {
+      if (!this.grouped && this.count) this.scroller.scrollToIndex(0);
+    }, 32);
   }
 
   @Builder
@@ -118,49 +140,51 @@ export struct Chapters {
       Row() {
         Text(this.count + ' 章').fontWeight(600).fontSize(14).fontColor(r.p.ink).maxLines(1).layoutWeight(1)
           .padding({ left: 7 })
-        action({ icon: $r('app.media.ic_search'), label: this.searching ? '退出章节搜索' : '搜索章节', color: r.p.ink, tap: () => {
-          this.searching = !this.searching;
-          this.grouped = false;
-          if (this.searching) this.reveal();
-          else { this.query = ''; this.filterRows(); }
-        } })
+        if (this.markers.size) {
+          action({ icon: this.onlyMarked ? $r('app.media.ic_bookmark_filled') : $r('app.media.ic_bookmark'),
+            label: this.onlyMarked ? '显示全部章节' : '仅看有书签的章节', color: this.onlyMarked ? r.p.primary : r.p.muted,
+            tap: () => {
+              this.onlyMarked = !this.onlyMarked;
+              this.firstMatch();
+            }, size: 21 })
+        }
+        action({ icon: this.searching ? $r('app.media.ic_close') : $r('app.media.ic_search'),
+          label: this.searching ? '退出章节搜索' : '搜索章节', color: this.searching ? r.p.primary : r.p.muted, tap: () => {
+            this.searching = !this.searching;
+            this.grouped = false;
+            if (this.searching) this.reveal();
+            else { this.query = ''; this.filterRows(); }
+          } })
         action({ icon: this.reverse ? $r('app.media.ic_north') : $r('app.media.ic_south'),
-          label: this.reverse ? '改为正序' : '改为倒序', color: r.p.ink,
+          label: this.reverse ? '改为正序' : '改为倒序', color: this.reverse ? r.p.primary : r.p.muted,
           tap: () => {
             this.reverse = !this.reverse;
             this.filterRows();
             if (!this.grouped && this.count) this.scroller.scrollToIndex(0);
           } })
-        if (this.markers.size) {
-          action({ icon: this.onlyMarked ? $r('app.media.ic_bookmark_filled') : $r('app.media.ic_bookmark'),
-            label: this.onlyMarked ? '显示全部章节' : '仅看有书签的章节', color: this.onlyMarked ? r.p.primary : r.p.ink, tap: () => {
-              this.onlyMarked = !this.onlyMarked;
-              this.filterRows();
-            }, size: 20 })
-        }
         if (this.time.sections.length > 40) {
-          action({ icon: $r('app.media.ic_grid_view'), label: '快速跳章', color: r.p.ink, tap: () => {
-            this.grouped = !this.grouped;
-            this.searching = false;
-            this.jumpText = '';
-            if (this.grouped) this.reveal();
-          } })
+          action({ icon: this.grouped ? $r('app.media.ic_close') : $r('app.media.ic_grid_view'),
+            label: this.grouped ? '退出目录分组' : '选择目录分组', color: this.grouped ? r.p.primary : r.p.muted,
+            tap: () => {
+              this.grouped = !this.grouped;
+              this.jumpText = '';
+              if (this.grouped) this.reveal();
+            } })
         }
         Row({ space: 4 }) {
-          glyph({ icon: $r('app.media.ic_my_location'), color: r.p.primary, size: 17 })
-          if (r.width >= 355 && !this.markers.size) {
-            Text('定位').fontColor(r.p.primary).fontSize(14)
-          }
-        }.padding({ left: 6, right: 6 }).height(44).opacity(this.at > 0 ? 1 : 0.45)
-          .accessibilityText('定位到当前章节').onClick(() => this.locate(Math.max(0, this.time.index(this.at))))
-      }.width('100%').height(47)
-      if (this.searching) {
-        TextInput({ text: this.query, placeholder: '搜索章节、序号或书签' }).fontSize(15).height(46)
+          glyph({ icon: $r('app.media.ic_my_location'), color: r.p.primary, size: this.compact ? 22 : 17 })
+          if (!this.compact) { Text('定位').fontColor(r.p.primary).fontSize(14) }
+        }.padding({ left: 6, right: 6 }).height(46).constraintSize({ minWidth: 46 }).justifyContent(FlexAlign.Center)
+          .enabled(this.canLocate).opacity(this.canLocate ? 1 : 0.45)
+          .accessibilityText('定位当前章').onClick(() => this.locate(this.time.index(this.at)))
+      }.width('100%').height(47).onAreaChange((_old: Area, area: Area) => { this.toolbarWidth = Number(area.width); })
+      if (this.searching && !this.grouped) {
+        TextInput({ text: this.query, placeholder: this.markers.size ? '章名、序号或笔记' : '章节标题或序号' })
+          .fontSize(15).height(46).maxLength(120)
           .fontColor(r.p.ink).placeholderColor(r.p.muted).backgroundColor(r.p.light)
           .margin({ bottom: 5 }).onChange((text: string) => {
             this.query = text;
-            this.filterRows();
-            if (this.count) this.scroller.scrollToIndex(0);
+            this.firstMatch();
           })
       }
     }.width('100%').padding({ left: 7, right: 7, top: 2, bottom: 2 }).attributeModifier(new Glass(r.p, 24,
@@ -265,8 +289,8 @@ export struct Chapters {
         if (this.markers.has(index)) {
           glyph({ icon: $r('app.media.ic_bookmark_filled'), color: r.p.primary, size: 16 })
         }
-        Text(clock(chapter.end_ms - chapter.start_ms)).fontSize(13).fontColor(r.p.muted)
-      }.width('100%').constraintSize({ minHeight: 56 }).padding({ top: 8, bottom: 8 })
+        Text(clock(chapter.end_ms - chapter.start_ms)).fontSize(13).fontColor(this.current(index) ? r.p.primary : r.p.muted)
+      }.width('100%').constraintSize({ minHeight: 56 }).padding({ top: 8, bottom: 8, right: 9 })
       if (this.time.index(this.at) === index && this.at > chapter.start_ms) {
         Row().height(2).width(Math.min(100, (this.at - chapter.start_ms) * 100 /
           (chapter.end_ms - chapter.start_ms)) + '%').backgroundColor(r.p.primary)

@@ -10,7 +10,7 @@ import { ApiError, NetworkError, explain, safeId } from '../core/Site';
 import { Books } from '../model/Books';
 import { r } from '../model/Reader';
 import { action, alpha, caption, Glass, glyph, mix } from './Theme';
-import { active, BookRow, failure, hint, link, loading, progressLine, reach, Segments } from './Common';
+import { active, albumPaneWidth, BookRow, failure, hint, link, loading, progressLine, reach, Segments } from './Common';
 import { Cover, coverTint } from './Cover';
 import { Chapters } from './Chapters';
 import { PanelName } from '../core/Navigation';
@@ -229,13 +229,17 @@ export struct DetailPage {
       r.audio.position : this.at;
   }
 
+  private get pane(): number { return albumPaneWidth(this.book); }
+
+  private get split(): boolean { return this.pane < r.contentWidth; }
+
   private get hero(): number {
     const scale = Math.min(3, Math.max(1, r.prefs.font ? r.prefs.font / 100 : r.context?.config.fontSizeScale ?? 1));
     if (r.p.clear) {
       const people = this.book?.narrators?.length || this.book?.authors?.length;
-      return Math.min(224, Math.max(122, r.contentWidth * 0.42)) + (people ? 94 : 58) * scale;
+      return Math.min(224, Math.max(122, this.pane * 0.42)) + (people ? 94 : 58) * scale;
     }
-    return Math.max(84 + 96 * scale, Math.min(270, r.contentWidth * 0.57));
+    return Math.max(84 + 96 * scale, Math.min(270, this.pane * 0.57));
   }
 
   private get headingInk(): string {
@@ -251,7 +255,7 @@ export struct DetailPage {
   }
 
   private more(book: Book, panel: PanelName): void {
-    r.bookPanel(book, panel);
+    r.bookPanel(book, panel, '', panel === 'albumMenu' ? this.current() : undefined);
   }
 
   @Builder
@@ -286,7 +290,7 @@ export struct DetailPage {
           .border({ width: 0.7, color: '#80FFFFFF', radius: 12 })
       }
       Text(person.name + ' ' + type).fontColor(leading ? this.headingInk : alpha(this.headingInk, 0.82)).fontSize(14)
-        .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).constraintSize({ maxWidth: r.width * 0.36 })
+        .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).constraintSize({ maxWidth: this.pane * 0.36 })
     }.height(39).onClick(() => {
       const people = kind === 'narrators' ? this.book?.narrators : this.book?.authors;
       if (this.book && ((people?.length ?? 0) > 1 || leading && (this.book.authors?.length ?? 0) + (this.book.narrators?.length ?? 0) > 2)) this.more(this.book, 'art');
@@ -299,8 +303,8 @@ export struct DetailPage {
     Stack({ alignContent: Alignment.Bottom }) {
       if (!r.p.clear) {
         Cover({ book: $$.book, large: true, radius: 0, lettering: false, onInk: (c: string) => { this.ink = c; } })
-          .width('100%').height(Math.max(r.width, this.hero + this.headerHeight)).offset({ y: Math.max(0,
-            (r.width - this.hero - this.headerHeight) * 0.5) })
+          .width('100%').height(Math.max(this.pane, this.hero + this.headerHeight)).offset({ y: Math.max(0,
+            (this.pane - this.hero - this.headerHeight) * 0.5) })
         Column().width('100%').height('100%').linearGradient({ angle: 180, colors: [
           ['#40111B26', 0], ['#180A0B13', 0.25], [alpha(mix(this.ink, '#191725', 0.76), 0.9), 0.95],
           [mix(this.ink, '#191725', 0.76), 1]] })
@@ -333,7 +337,7 @@ export struct DetailPage {
   private stacked(book: Book): boolean {
     const copy = !!r.local(this.item) || r.allowed(book);
     const font = r.prefs.font > 0 ? r.prefs.font / 100 : r.context?.config.fontSizeScale ?? 1;
-    return r.contentWidth - 62 < 212 * font + (copy ? 95 : 46);
+    return this.pane - 62 < 212 * font + (copy ? 95 : 46);
   }
 
   private playLabel(book: Book, time: BookClock): string {
@@ -355,9 +359,10 @@ export struct DetailPage {
         .fontColor(r.p.ink).fontSize(14).fontWeight(600).lineHeight(19)
         .maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
       if (this.current() > 0 || this.finished) {
-        Text(this.finished ? '已听完' : time.index(this.current()) >= 0 && time.sections.length > 1 ?
+        Text((this.finished ? '已听完' : time.index(this.current()) >= 0 && time.sections.length > 1 ?
           '听至第 ' + (time.index(this.current()) + 1) + ' 章' : '已听 ' + percent(this.current(), time.data.duration_ms))
-          .fontSize(13).fontColor(r.p.muted).maxLines(1)
+          + '  ·  ' + clock(this.current())).fontSize(13).fontColor(r.p.muted).maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
         progressLine({ at: this.current(), total: time.data.duration_ms, p: r.p })
       }
     }.alignItems(HorizontalAlign.Start).width('100%')
@@ -548,7 +553,25 @@ export struct DetailPage {
   }
 
   @Builder
-  album($$: AlbumArgs) {
+  sections($$: BookmarksArgs) {
+    Column() {
+      Segments({ labels: ['目录', '书签', '相关作品'], index: this.tab, choose: (i: number) => this.choose(i) })
+    }.width('100%').padding({ top: 10, bottom: 10 })
+    Column() {
+      TabBody({ index: this.tab, count: 3, motion: false, choose: (i: number) => this.choose(i) }) {
+        Stack() {
+          Chapters({ book: $$.book, time: $$.time, at: this.current(), marks: this.marks,
+            reveal: () => { if (!this.split) this.overview.scrollEdge(Edge.Bottom); } })
+            .visibility(this.tab === 0 ? Visibility.Visible : Visibility.Hidden)
+          this.bookmarks({ book: $$.book, time: $$.time })
+          this.relatedBooks()
+        }.width('100%').height('100%')
+      }
+    }.width('100%').height(this.split ? undefined : this.subHeight).layoutWeight(this.split ? 1 : 0)
+  }
+
+  @Builder
+  overviewPane($$: AlbumArgs) {
     Scroll(this.overview) {
       Column() {
         this.art({ book: $$.book })
@@ -563,6 +586,9 @@ export struct DetailPage {
               Text(statusText($$.book) || (!this.time ? '此书暂无可用的音轨' :
                 r.profile?.site.web_playback === false ? '站点未开放同源播放' : '站点未确认播放权限'))
                 .fontSize(14).fontColor(r.p.danger).width('100%').margin({ top: 13 })
+              Row() {
+                link({ label: '检查播放权限', tap: () => r.go('connection', this.item) })
+              }.width('100%')
             }
             if ($$.book.tags?.length || $$.book.series?.length) {
               Scroll() {
@@ -583,25 +609,12 @@ export struct DetailPage {
             }
             if (this.description) { this.summary({ text: this.description }) }
             if (!this.hideLink && this.shared?.at !== undefined) { this.sharedTime({ book: $$.book }) }
-            if (this.time) {
-              Column() {
-                Segments({ labels: ['目录', '书签', '相关作品'], index: this.tab, choose: (i: number) => this.choose(i) })
-              }.width('100%').padding({ top: 10, bottom: 10 })
-              Column() {
-                TabBody({ index: this.tab, count: 3, motion: false, choose: (i: number) => this.choose(i) }) {
-                  Stack() {
-                    Chapters({ book: $$.book, time: this.time, at: this.current(), marks: this.marks,
-                      reveal: () => { this.overview.scrollEdge(Edge.Bottom); } })
-                      .visibility(this.tab === 0 ? Visibility.Visible : Visibility.Hidden)
-                    this.bookmarks({ book: $$.book, time: this.time })
-                    this.relatedBooks()
-                  }.width('100%').height('100%')
-                }
-              }.width('100%').height(this.subHeight)
+            if (this.time && !this.split) {
+              this.sections({ book: $$.book, time: this.time })
             }
           }.width('100%').padding({ left: 19, right: 19 })
         }.width('100%')
-      }.width('100%')
+      }.width('100%').padding({ bottom: this.split ? 24 : 0 })
     }.height('100%').width('100%').align(Alignment.Top).scrollBar(BarState.Off).edgeEffect(EdgeEffect.None)
       .onDidScroll((_x: number, y: number) => {
         this.prior = this.overview.currentOffset().yOffset;
@@ -614,7 +627,19 @@ export struct DetailPage {
     Stack({ alignContent: Alignment.Top }) {
       if (this.book) {
         if (r.p.clear && !r.p.night && this.tones) { JacketWash({ tones: this.tones, dark: r.p.dark }) }
-        this.album({ book: this.book })
+        Row() {
+          Stack({ alignContent: Alignment.Top }) {
+            this.overviewPane({ book: this.book })
+          }.width(this.pane).height('100%').clip(true)
+          if (this.split && this.time) {
+            Stack() {
+              Divider().vertical(true).strokeWidth(1).height('100%').color(r.p.hairline)
+            }.width(14).height('100%')
+            Column() {
+              this.sections({ book: this.book, time: this.time })
+            }.height('100%').layoutWeight(1).padding({ top: r.top, left: 19, right: 19 })
+          }
+        }.width('100%').height('100%').alignItems(VerticalAlign.Top)
       } else {
         Column() {
           Row() {

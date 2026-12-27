@@ -84,6 +84,13 @@ export function reach(): number {
   return r.bottom + 92;
 }
 
+// The album menu is hosted by the root stack. Both its anchor and the
+// overview have to use the width of the left pane, including in split screen.
+export function albumPaneWidth(book?: Book): number {
+  const width = r.contentWidth;
+  return book?.timeline && width >= 720 ? Math.min(480, Math.round(width * 0.45)) : width;
+}
+
 export function active(book: Book): boolean {
   return r.audio.playing && r.audio.book?.item_id === book.item_id;
 }

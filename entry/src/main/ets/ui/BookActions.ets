@@ -8,7 +8,7 @@ import { safeId } from '../core/Site';
 import { bookAddress } from '../core/Sharing';
 import { localHttp } from '../core/Lan';
 import { r } from '../model/Reader';
-import { active, bookPosition, navRow, section, switchRow } from './Common';
+import { active, albumPaneWidth, navRow, section, switchRow } from './Common';
 import { Cover } from './Cover';
 import { ConfirmSheet, ReaderSheet } from './Drawer';
 import { action, caption, Glass, glyph, pill } from './Theme';
@@ -20,7 +20,9 @@ struct ShareBook {
   @Local at: number = 0;
 
   aboutToAppear(): void {
-    this.at = Math.floor(bookPosition(this.book));
+    const live = r.audio.book?.item_id === this.book.item_id &&
+      r.audio.book?.media_version_id === this.book.media_version_id;
+    this.at = Math.floor(live ? r.audio.position : r.sharePosition ?? r.books?.position(this.book) ?? 0);
   }
 
   private address(): string {
@@ -208,7 +210,7 @@ struct AlbumMenu {
           }
           this.entry($r('app.media.ic_history'), '收听明细', () => r.go('activity', this.book.item_id, this.book.title))
           this.entry($r('app.media.ic_feedback'), '反馈问题', () => r.go('feedback', this.book.item_id, this.book.title))
-        }.width(Math.min(232, r.width - 32)).padding({ top: 7, bottom: 7 }).margin({ top: r.top + 57, right: 14 })
+        }.width(Math.min(232, r.width - 32)).padding({ top: 7, bottom: 7 }).margin({ top: r.top + 57, right: 14 + r.width - albumPaneWidth(this.book) })
           .attributeModifier(new Glass(r.p, 18, r.p.surface))
           .transition(TransitionEffect.OPACITY.animation({ duration: r.p.move ? 140 : 0 }))
       }.width('100%').height('100%')

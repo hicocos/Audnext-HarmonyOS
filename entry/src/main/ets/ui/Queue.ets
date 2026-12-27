@@ -42,7 +42,8 @@ export struct QueueDirectory {
   @Builder
   row(index: number) {
     Row({ space: 12 }) {
-      glyph({ icon: index === this.current ? $r('app.media.ic_graphic_eq') : $r('app.media.ic_play_arrow'),
+      glyph({ icon: index === this.current && r.audio.playing && !r.audio.loading ?
+        $r('app.media.ic_graphic_eq') : $r('app.media.ic_play_arrow'),
         color: index === this.current ? r.p.primary : r.p.muted, size: 22 })
       Column({ space: 5 }) {
         Text(this.rows[index].title || '第 ' + (index + 1) + ' 条').fontSize(16)

@@ -134,6 +134,7 @@ export class Reader {
   private updatesLoaded: boolean = false;
   private updates: UpdateSchedule = {};
   @Trace editingBook?: Book;
+  sharePosition?: number;
   @Trace selectedTrack: string = '';
   @Trace editingMark?: Bookmark;
   @Trace editingAt?: Point;
@@ -1015,6 +1016,7 @@ export class Reader {
     this.expanded = false;
     this.panel = '';
     this.editingBook = undefined;
+    this.sharePosition = undefined;
     this.selectedTrack = '';
     this.editingMark = undefined;
     this.editingAt = undefined;
@@ -1483,7 +1485,8 @@ export class Reader {
     this.player?.open(item, undefined, true, 'offline');
   }
 
-  bookPanel(book: Book, panel: PanelName = 'book', track: string = ''): void {
+  bookPanel(book: Book, panel: PanelName = 'book', track: string = '', position?: number): void {
+    this.sharePosition = position;
     this.editingBook = book;
     this.selectedTrack = track;
     this.panel = panel;
