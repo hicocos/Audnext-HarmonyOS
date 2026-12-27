@@ -15,7 +15,8 @@ import { Store } from '../core/Store';
 import { Database, NativeServices } from '../platform/Database';
 import { HarmonyTransport, SystemVault, randomId, digest } from '../platform/Network';
 import { Artworks } from '../platform/Artwork';
-import { HarmonyOutput, rates } from '../platform/HarmonyOutput';
+import { HarmonyOutput } from '../platform/HarmonyOutput';
+import { rateAllowed } from '../core/AudioSettings';
 import { SystemControls } from '../platform/SystemControls';
 import { Loopback } from '../platform/Loopback';
 import { Palette, Preferences } from '../ui/Theme';
@@ -47,6 +48,7 @@ export class Reader {
   @Trace pp: Palette = new Palette();
   @Trace books?: Books;
   @Trace audio: NowPlaying = emptyPlayer();
+  @Trace individualSpeed?: number;
   @Trace copies: Download[] = [];
   @Trace grants: Map<string, string> = new Map();
   @Trace connected: boolean = true;
@@ -185,7 +187,9 @@ export class Reader {
     this.prefs.lastTimer ??= 30;
     this.prefs.finishChapter ??= false;
     this.prefs.repeatCount ??= 3;
-    if (!rates().includes(this.prefs.speed)) this.prefs.speed = 1;
+    this.prefs.effect ??= 'original';
+    this.prefs.skipSilence ??= false;
+    if (!rateAllowed(this.prefs.speed)) this.prefs.speed = 1;
     this.scale();
     this.appearance();
   }
@@ -232,9 +236,31 @@ export class Reader {
       this.player.automatic = this.prefs.automatic;
       this.player.preferLocal = this.prefs.preferLocal;
       if (this.downloads) this.downloads.wifiOnly = this.prefs.wifiOnly;
-      this.output?.sound(this.prefs.volume, this.prefs.systemEffects);
-      if (this.player.snapshot.speed !== this.prefs.speed) this.player.setSpeed(this.prefs.speed);
+      const changed = this.output?.sound(this.prefs.volume, this.prefs.systemEffects, this.prefs.effect, this.prefs.skipSilence);
+      const rate = this.individualSpeed ?? this.prefs.speed;
+      if (this.player.snapshot.speed !== rate || changed) this.player.setSpeed(rate);
     }
+  }
+
+  private savedSpeed(item: string): number | undefined {
+    if (!this.client || !this.db) return undefined;
+    const value = this.db.read<number>(this.client.owner, 'titleSpeed', item);
+    return value && rateAllowed(value) ? value : undefined;
+  }
+
+  titleSpeed(separate: boolean, rate: number): void {
+    const item = this.audio.book?.item_id;
+    if (!this.client || !this.db || !item || !rateAllowed(rate)) return;
+    if (separate) this.db.write(this.client.owner, 'titleSpeed', item, rate);
+    else this.db.remove(this.client.owner, 'titleSpeed', item);
+    this.individualSpeed = separate ? rate : undefined;
+    this.player?.setSpeed(this.individualSpeed ?? this.prefs.speed);
+  }
+
+  changeSpeed(speed: number, current: boolean = true): void {
+    if (!rateAllowed(speed)) return;
+    if (current && this.individualSpeed !== undefined) this.titleSpeed(true, speed);
+    else this.settings(p => { p.speed = speed; });
   }
 
   message(text: string): void {
@@ -340,11 +366,15 @@ export class Reader {
     books.notes.flush().catch(() => {});
     const controls = new SystemControls(this.context!, player, this.art);
     controls.changeSpeed = (speed: number) => {
-      if (this.player === player) this.settings(p => { p.speed = speed; });
+      if (this.player === player) this.changeSpeed(speed);
     };
+    player.speedFor = (item: string) => this.savedSpeed(item) ?? this.prefs.speed;
     this.controls = controls;
     player.onChange = (state: NowPlaying) => {
       if (client !== this.client) return;
+      if (this.audio.book?.item_id !== state.book?.item_id) {
+        this.individualSpeed = state.book ? this.savedSpeed(state.book.item_id) : undefined;
+      }
       this.audio = state;
       controls.update(state);
     };
@@ -499,6 +529,7 @@ export class Reader {
       this.client = undefined;
       this.profile = undefined;
       this.audio = emptyPlayer();
+      this.individualSpeed = undefined;
       this.loginOrigin = '';
       this.loginName = '';
       this.loginError = '';

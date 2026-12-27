@@ -7,7 +7,9 @@
   },
   "scripts": {
     "test": "tsc -p tests/tsconfig.json && node --test tests/*.test.cjs",
-    "test:station": "bash tests/station/run.sh"
+    "test:station": "bash tests/station/run.sh",
+    "test:native": "bash tests/native/run.sh",
+    "test:driver": "bash tests/native/driver.sh"
   },
   "devDependencies": {
     "typescript": "5.8.3"

@@ -49,7 +49,9 @@ export class Preferences {
   repeatCount: number = 3;
   playback: string = 'auto';
   grid: boolean = true;
-  systemEffects: boolean = true;
+  systemEffects: boolean = false;
+  effect: string = 'original';
+  skipSilence: boolean = false;
   volume: number = 100;
   remaining: boolean = true;
   recent: boolean = false;

@@ -1,9 +1,11 @@
+import { effectLabel } from '../core/AudioSettings';
+import { SpeedOptions } from './Sound';
 import { r } from '../model/Reader';
 import { accents, swatches, alpha, glyph, Glass, caption } from './Theme';
 import { header, link, navRow, reach, section, Segments, switchRow } from './Common';
 import { ActionEditor, shortcutLabel } from './HomeActions';
 import { ConfirmSheet, ReaderSheet } from './Drawer';
-import { fadeOptions, modeNames, modes, playbackChoices, speedChoices } from './PlayerPanels';
+import { fadeOptions, modeNames, modes, playbackChoices } from './PlayerPanels';
 
 interface StyleSample {
   glass: boolean;
@@ -148,7 +150,7 @@ export struct SettingsPage {
     Column() {
       navRow({ icon: $r('app.media.ic_speed'), name: '默认播放倍速', tap: () => { r.panel = 'systemSpeed'; }, detail: r.prefs.speed + '×' })
       navRow({ icon: $r('app.media.ic_equalizer'), name: '音效', tap: () => { r.panel = 'sound'; },
-        detail: r.prefs.systemEffects ? '系统音效' : '原声' })
+        detail: effectLabel(r.prefs.effect) })
       Text('快进与后退').fontSize(14).fontColor(r.p.muted).margin(9)
       Segments({ labels: ['5 秒', '10 秒', '15 秒', '30 秒', '60 秒'], index: [5, 10, 15, 30, 60].indexOf(r.prefs.back),
         choose: (i: number) => r.settings(p => { p.forward = p.back = [5, 10, 15, 30, 60][i]; }) })
@@ -255,7 +257,7 @@ export function settingDialog() {
       }) })
   } else if (r.panel === 'systemSpeed') {
     ReaderSheet({ title: '默认播放倍速' }) {
-      speedChoices()
+      SpeedOptions()
     }
   } else if (r.panel === 'systemSource') {
     ReaderSheet({ title: '在线播放方式' }) {

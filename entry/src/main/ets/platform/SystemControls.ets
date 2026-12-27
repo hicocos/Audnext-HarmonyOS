@@ -5,7 +5,7 @@ import { image } from '@kit.ImageKit';
 import { NowPlaying, Player } from '../core/Player';
 import { people } from '../core/Models';
 import { Artworks } from './Artwork';
-import { rates } from './HarmonyOutput';
+import { rateAllowed } from '../core/AudioSettings';
 
 export class SystemControls {
   private context: common.UIAbilityContext;
@@ -40,7 +40,7 @@ export class SystemControls {
       session.on('rewind', () => { this.player.jump(false); });
       session.on('seek', (at: number) => { this.player.seek(at); });
       session.on('setSpeed', (speed: number) => {
-        if (rates().includes(speed)) this.changeSpeed?.(speed);
+        if (rateAllowed(speed)) this.changeSpeed?.(speed);
       });
       this.launcher = await wantAgent.getWantAgent({
         wants: [{ bundleName: this.context.abilityInfo.bundleName, abilityName: this.context.abilityInfo.name,

@@ -5,11 +5,13 @@ import { media } from '@kit.MediaKit';
 import { BusinessError, deviceInfo, systemDateTime } from '@kit.BasicServicesKit';
 import { MediaResource } from '../core/Models';
 import { Client, NetworkError } from '../core/Site';
-import { AudioOutput, DecodeError, OutputEvents } from '../core/Player';
+import { AudioOutput, DecodeError, OutputEvents, ProcessingError } from '../core/Player';
+import { ORIGINAL } from '../core/AudioSettings';
+import { NativeAudio } from './NativeAudio';
 import { Format } from '../core/Playback';
 import { Loopback } from './Loopback';
 
-export function rates(): number[] {
+function rates(): number[] {
   const choices: number[] = [0.5, 0.75, 1, 1.25, 1.5, 1.75, 2];
   if (deviceInfo.sdkApiVersion >= 13) choices.push(3);
   return choices;
@@ -39,6 +41,14 @@ export class HarmonyOutput implements AudioOutput {
   private volume: number = 1;
   private timerGain: number = 1;
   private generation: number = 0;
+  private pcm?: NativeAudio;
+  private preset = ORIGINAL;
+  private skip = false;
+  private basic = false;
+  private skipOnce = false;
+  private problem?: () => void;
+  actualRate: number = 1;
+  soundIssue: string = '';
   private effects: boolean = true;
   private ducked: boolean = false;
   private cancelLoad?: () => void;
@@ -72,13 +82,46 @@ export class HarmonyOutput implements AudioOutput {
     await release;
     check();
     const local = source.kind === 'offline';
-    const url = local ? '' : await this.loop.open(source, version, this.client);
+    let url = local ? '' : await this.loop.open(source, version, this.client);
     check();
     if (local) {
       const file = await this.store.open(source.url);
       if (id !== this.generation) await fs.close(file).catch(() => {});
       check();
       this.file = file;
+    }
+    this.actualRate = speed;
+    this.soundIssue = '';
+    this.ducked = false;
+    this.basic = this.skipOnce;
+    this.skipOnce = false;
+    if (this.needsReload(speed)) {
+      const failed = (): void => {
+        if (this.generation !== id || !this.pcm) return;
+        this.skipOnce = true;
+        events.error(this.loop.failure instanceof NetworkError ? this.loop.failure : new ProcessingError());
+      };
+      const output = new NativeAudio(events, (duck: boolean) => {
+        if (this.generation !== id) return;
+        this.ducked = duck;
+        this.applyVolume();
+      }, failed);
+      this.pcm = output;
+      this.problem = failed;
+      try {
+        await output.start(url, this.file?.fd ?? -1, source.length_bytes ?? 0, offset, this.preset, this.skip,
+          speed, this.level());
+        check();
+        return;
+      } catch {
+        output.close();
+        check();
+        this.pcm = undefined;
+        this.problem = undefined;
+        this.basic = true;
+        if (!local) url = await this.loop.open(source, version, this.client);
+        check();
+      }
     }
     const av = await media.createAVPlayer();
     if (id !== this.generation) await av.release().catch(() => {});
@@ -155,16 +198,25 @@ export class HarmonyOutput implements AudioOutput {
     this.applySound();
     if (offset > 0) await this.seek(offset);
     check();
-    if (speed !== 1) this.speed(speed);
+    this.speed(speed);
   }
 
   async play(): Promise<void> {
+    if (this.pcm) {
+      try { this.pcm.play(true); }
+      catch { this.skipOnce = true; throw new ProcessingError(); }
+      return;
+    }
     const av = this.current;
     if (!av) throw new Error('请重新打开音频');
     if (av.state !== 'playing') await av.play();
   }
 
   async pause(): Promise<void> {
+    if (this.pcm) {
+      this.pcm.play(false);
+      return;
+    }
     const av = this.current;
     if (av?.state === 'playing') await av.pause();
   }
@@ -194,13 +246,30 @@ export class HarmonyOutput implements AudioOutput {
     });
   }
 
-  sound(volume: number, effects: boolean): void {
+  sound(volume: number, effects: boolean, preset: string, skip: boolean): boolean {
+    const changed = this.preset !== preset || skip !== this.skip;
     this.volume = Math.max(0, Math.min(volume / 100, 1));
     this.effects = effects;
+    this.preset = preset;
+    this.skip = skip;
+    if (changed) this.basic = false;
     this.applySound();
+    return changed;
+  }
+
+  nativeSeek(): boolean {
+    return !this.pcm;
+  }
+
+  needsReload(rate: number): boolean {
+    return !this.pcm && !this.basic && (this.preset !== ORIGINAL || this.skip || !rates().includes(rate));
   }
 
   private applySound(): void {
+    if (this.pcm) {
+      this.applyVolume();
+      return;
+    }
     const av = this.current;
     if (av && (av.state === 'playing' || av.state === 'prepared' || av.state === 'paused')) {
       this.applyVolume();
@@ -213,15 +282,36 @@ export class HarmonyOutput implements AudioOutput {
     this.applyVolume();
   }
 
+  private level(): number {
+    return this.volume * this.timerGain * (this.ducked ? 0.2 : 1);
+  }
+
   private applyVolume(): void {
+    if (this.pcm) {
+      try { this.pcm.configure(this.preset, this.skip, this.actualRate, this.level()); }
+      catch { this.problem?.(); }
+      return;
+    }
     const av = this.current;
     if (av && (av.state === 'playing' || av.state === 'prepared' || av.state === 'paused')) {
-      av.setVolume(this.volume * this.timerGain * (this.ducked ? 0.2 : 1));
+      av.setVolume(this.level());
     }
   }
 
   speed(rate: number): void {
-    this.current?.setSpeed(playbackSpeed(rate));
+    this.soundIssue = '';
+    if (this.pcm) {
+      this.actualRate = rate;
+      this.applyVolume();
+      return;
+    }
+    const choices = rates();
+    this.actualRate = choices.reduce((best: number, v: number) =>
+      Math.abs(v - rate) < Math.abs(best - rate) ? v : best, 1);
+    if (this.basic && (this.preset !== ORIGINAL || this.skip || this.actualRate !== rate)) {
+      this.soundIssue = '这段音频暂不支持自定义处理，已用原声 ' + this.actualRate + '× 播放';
+    }
+    this.current?.setSpeed(playbackSpeed(this.actualRate));
   }
 
   buffered(): boolean {
@@ -230,6 +320,9 @@ export class HarmonyOutput implements AudioOutput {
 
   cancelPending(): void {
     this.generation++;
+    this.pcm?.close();
+    this.pcm = undefined;
+    this.problem = undefined;
     this.cancelSeek?.();
     this.cancelLoad?.();
     this.cancelLoad = undefined;

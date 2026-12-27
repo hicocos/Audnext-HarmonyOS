@@ -20,3 +20,6 @@ local.properties
 .env*
 .DS_Store
 signing/
+
+**/.cxx/
+**/.externalNativeBuild/

@@ -1,4 +1,5 @@
 import { Cancellation } from './Cancel';
+import { rateAllowed } from './AudioSettings';
 import { Downloads, OfflineCopy } from './Downloads';
 import { Book, Chapter, MediaResource, Playback, Session, Site } from './Models';
 import { ApiError, explain, NetworkError, safeId } from './Site';
@@ -22,6 +23,10 @@ export interface AudioOutput {
   pause(): Promise<void>;
   seek(offset: number): Promise<void>;
   speed(rate: number): void;
+  needsReload?(rate: number): boolean;
+  nativeSeek?(): boolean;
+  actualRate?: number;
+  soundIssue?: string;
   gain?(scale: number): void;
   buffered(): boolean;
   cancelPending?(): void;
@@ -42,6 +47,7 @@ export interface NowPlaying {
   loading: boolean;
   message: string;
   error: string;
+  soundIssue: string;
   timerAt: number;
   timerEnd: number;
   repeatA: number;
@@ -55,7 +61,8 @@ export interface NowPlaying {
 export function emptyPlayer(): NowPlaying {
   return {
     index: -1, total: 0, position: 0, duration: 0, speed: 1, playing: false, requested: false, loading: false,
-    message: '', error: '', timerAt: 0, timerEnd: 0, repeatA: -1, repeatB: -1, repeatPass: 0, repeatCount: 0, mode: '', localOnly: false
+    message: '', error: '', soundIssue: '', timerAt: 0, timerEnd: 0, repeatA: -1, repeatB: -1,
+    repeatPass: 0, repeatCount: 0, mode: '', localOnly: false
   };
 }
 
@@ -82,6 +89,7 @@ interface Active {
 interface Queued {
   at: number;
   target: string;
+  cancel: Cancellation;
   promise: Promise<Playback | undefined>;
 }
 
@@ -107,6 +115,8 @@ export class Player {
   private movingTo?: number;
   private pausedSince?: number;
   private gain = 1;
+  private chosenRate = 1;
+  private retuning = false;
   private ready = false;
   private nextFlush = 0;
   private renewing = false;
@@ -128,6 +138,7 @@ export class Player {
   onChange?: (value: NowPlaying) => void;
   onMessage?: (message: string) => void;
   onFinished?: (book: Book) => void;
+  speedFor?: (item: string) => number;
 
   constructor(api: PlaybackApi, sync: SyncEngine, output: AudioOutput, system: Services, site: Site) {
     this.api = api;
@@ -227,6 +238,7 @@ export class Player {
     this.seeking = false;
     this.requestedSeek = undefined;
     this.movingTo = undefined;
+    this.retuning = false;
     this.pausedSince = undefined;
     this.now.playing = false;
     await this.output.release();
@@ -252,7 +264,7 @@ export class Player {
     this.queue = [];
     this.queueIndex = -1;
     return this.command(id, async () => {
-      const speed = this.now.speed;
+      const speed = this.chosenRate;
       await this.detach();
       this.now = emptyPlayer();
       this.now.speed = speed;
@@ -286,10 +298,11 @@ export class Player {
     return this.command(id, async () => {
       await this.detach();
       if (id !== this.generation) return;
-      const speed = this.now.speed;
+      const speed = this.speedFor?.(entry.itemId) ?? this.chosenRate;
+      this.chosenRate = rateAllowed(speed) ? speed : 1;
       const timer = this.now.timerAt;
       this.now = emptyPlayer();
-      this.now.speed = speed;
+      this.now.speed = this.chosenRate;
       this.now.timerAt = timer;
       this.now.loading = true;
       this.now.message = '正在恢复进度';
@@ -467,7 +480,7 @@ export class Player {
       error: (reason: Error) => { if (valid()) this.recover(reason); }
     };
     try {
-      await this.output.load(window.source, active.session.media_version_id, window.offset, this.now.speed, events);
+      await this.output.load(window.source, active.session.media_version_id, window.offset, this.chosenRate, events);
     } catch (e) {
       if (!current()) return;
       if (this.mayTranscode(active, e as Error)) {
@@ -480,6 +493,14 @@ export class Player {
       throw e;
     }
     if (!valid()) return;
+    if (this.output.needsReload?.(this.chosenRate)) {
+      await this.change(active, this.now.position, id);
+      return;
+    }
+    if (this.output.actualRate !== undefined && this.output.actualRate !== this.chosenRate) {
+      this.output.speed(this.chosenRate);
+    }
+    this.reportSound();
     this.ready = true;
     this.now.message = '';
     this.now.loading = false;
@@ -497,6 +518,10 @@ export class Player {
     const active = this.active;
     if (!active || !this.ready) return;
     const fallback = this.mayTranscode(active, error);
+    if (error instanceof ProcessingError) {
+      this.reloadAudio();
+      return;
+    }
     if (!this.wants || (!fallback && !(error instanceof NetworkError)) || this.reconnects >= 3) {
       this.fail(error);
       return;
@@ -523,7 +548,17 @@ export class Player {
     }
     const id = this.generation;
     this.adjustGain();
-    await this.output.play();
+    try {
+      await this.output.play();
+    } catch (e) {
+      if (id !== this.generation) return;
+      if (e instanceof ProcessingError) {
+        if (this.retuning) await this.change(active, this.now.position, id, true, true);
+        else this.reloadAudio();
+        return;
+      }
+      throw e;
+    }
     if (id !== this.generation || active !== this.active || !this.wants || !this.ready) {
       await this.output.pause();
       return;
@@ -631,14 +666,41 @@ export class Player {
   }
 
   setSpeed(rate: number): void {
-    if (!Number.isFinite(rate) || rate < 0.5 || rate > 3) return;
+    if (!rateAllowed(rate)) return;
+    this.chosenRate = rate;
     if (this.ready) {
+      if (this.output.needsReload?.(rate)) {
+        this.reloadAudio();
+        return;
+      }
       if (this.now.playing) this.record(() => this.active?.recorder.cut(this.now.position, this.output.now()));
       this.output.speed(rate);
     }
-    this.now.speed = rate;
+    this.reportSound();
     this.adjustGain();
     this.emit();
+  }
+
+  private reportSound(): void {
+    this.now.speed = this.output.actualRate ?? this.chosenRate;
+    const note = this.output.soundIssue ?? '';
+    if (note && this.now.soundIssue !== note) this.onMessage?.(note);
+    this.now.soundIssue = note;
+  }
+
+  private reloadAudio(): void {
+    const active = this.active;
+    if (!active || !this.ready || this.retuning) return;
+    const id = this.generation;
+    this.retuning = true;
+    this.command(id, async () => {
+      try {
+        if (this.active !== active || !this.ready) return;
+        await this.change(active, this.now.position, id, true, true);
+      } finally {
+        this.retuning = false;
+      }
+    });
   }
 
   sleep(minutes: number, chapters: number = 0): void {
@@ -757,7 +819,8 @@ export class Player {
       this.queueIndex = -1;
     }
     const window = active.window;
-    if (this.ready && window && !this.waiting && at >= window.start && at < window.end && window.source.kind !== 'manifests') {
+    if (this.ready && window && !this.waiting && this.output.nativeSeek?.() !== false &&
+      at >= window.start && at < window.end && window.source.kind !== 'manifests') {
       if (this.now.playing) this.record(() => active.recorder.cut(this.now.position, this.output.now()));
       await this.output.seek(at - window.start);
       if (id !== this.generation || active !== this.active) return;
@@ -766,11 +829,12 @@ export class Player {
       this.adjustGain();
       this.emit();
     } else {
-      await this.change(active, at, id);
+      await this.change(active, at, id, false, true);
     }
   }
 
-  private async change(active: Active, at: number, id: number, natural: boolean = false): Promise<void> {
+  private async change(active: Active, at: number, id: number, natural: boolean = false,
+    reuse: boolean = false): Promise<void> {
     this.outputId++;
     this.finishInterval('pause');
     this.now.playing = false;
@@ -787,12 +851,22 @@ export class Player {
       return;
     }
     const point = active.clock.point(at);
+    const source = active.window;
+    if (reuse && !this.waiting && source && source.source.kind !== 'manifests' &&
+      at >= source.start && at < source.end && Date.parse(active.session.active_until) > Date.now() + 15000) {
+      if (!natural || this.now.position !== at) this.record(() => active.recorder.seek(at, this.output.now()));
+      this.position(at);
+      active.window = { ...source, offset: at - source.start };
+      await this.bind(active, active.window, id);
+      return;
+    }
     if (active.forceTrack !== point.track_id) active.forceTrack = undefined;
     const queued = this.waiting;
     this.waiting = undefined;
-    let result = queued ? await this.signal.watch(queued.promise) : undefined;
+    const match = queued && natural && queued.at === at && queued.target === active.window?.targetId;
+    if (!match) queued?.cancel.cancel();
+    let result = match ? await this.signal.watch(queued.promise) : undefined;
     if (id !== this.generation) return;
-    if (result && (!natural || queued?.at !== at || queued.target !== active.window?.targetId)) result = undefined;
     if (!result) result = await this.api.select(active.session, point, undefined, !!active.forceTrack, this.signal);
     if (id !== this.generation) return;
     if (!natural || this.now.position !== at) this.record(() => active.recorder.seek(at, this.output.now()));
@@ -808,7 +882,8 @@ export class Player {
       !canPrefetch(active.session, window, this.now.position, this.now.speed, this.now.duration, this.output.buffered())) return;
     const at = window.end;
     const point = active.clock.point(at);
-    const signal = this.signal;
+    const signal = new Cancellation();
+    const detach = this.signal.listen(() => signal.cancel());
     const current = (): boolean => !signal.stopped && this.active === active && active.window === window;
     const promise = this.api.select(active.session, point, window.targetId, active.forceTrack === point.track_id, signal)
       .then(result => this.api.ready(result, current, () => {}, signal))
@@ -816,8 +891,9 @@ export class Player {
         mediaWindow(result, point, true);
         return current() ? result : undefined;
       })
-      .catch(() => undefined); // PLAYBACK_TARGET_CHANGED, or an interrupted speculative request.
-    this.waiting = { at, target: window.targetId, promise };
+      .catch(() => undefined) // PLAYBACK_TARGET_CHANGED, or an interrupted speculative request.
+      .finally(detach);
+    this.waiting = { at, target: window.targetId, promise, cancel: signal };
   }
 
   private tick(active: Active, window: MediaWindow, offset: number): void {
@@ -961,4 +1037,8 @@ export class DecodeError extends Error {
   constructor() {
     super('无法解码这段音频，请重试或在设置中选择转码');
   }
+}
+
+export class ProcessingError extends Error {
+  constructor() { super('这段音频不支持自定义音效'); }
 }

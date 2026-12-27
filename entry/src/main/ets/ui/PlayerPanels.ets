@@ -4,7 +4,7 @@ import { SkipSettings } from '../core/Playback';
 import { ApiError, explain, safeId } from '../core/Site';
 import { clock } from '../core/Timeline';
 import { r } from '../model/Reader';
-import { rates } from '../platform/HarmonyOutput';
+import { SpeedOptions, SoundPanel } from './Sound';
 import { randomId } from '../platform/Network';
 import { action, caption, glyph, pill } from './Theme';
 import { failure, hint, link, loading, navRow, section, Segments, switchRow } from './Common';
@@ -60,20 +60,6 @@ export function playbackChoices(reopen: boolean = false) {
 }
 
 @Builder
-export function speedChoices() {
-  Text(r.prefs.speed + '×').fontWeight(600).fontSize(33).fontColor(r.p.primary)
-    .padding({ top: 5, bottom: 9 })
-  Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.Center }) {
-    ForEach(rates(), (rate: number) => {
-      Button(rate + '×').height(46).width('29%').fontSize(16).margin(5)
-        .fontColor(rate === r.prefs.speed ? r.p.onPrimary : r.p.primary)
-        .backgroundColor(rate === r.prefs.speed ? r.p.primary : r.p.selected)
-        .onClick(() => r.settings(p => { p.speed = rate; }))
-    }, (rate: number) => String(rate))
-  }.width('100%')
-}
-
-@Builder
 export function fadeOptions() {
   Text('睡眠定时结束前淡出').fontSize(14).fontColor(r.p.muted).margin(9)
   Segments({ labels: ['关闭', '10 秒', '30 秒', '60 秒', '120 秒'], index: [0, 10, 30, 60, 120].indexOf(r.prefs.fade),
@@ -94,7 +80,6 @@ export struct PlayerPanel {
   @Local outro: number = 0;
   @Local revision: number = 0;
   @Local saving: boolean = false;
-  @Local volume: number = r.prefs.volume;
 
   aboutToAppear(): void {
     this.prepare();
@@ -299,22 +284,6 @@ export struct PlayerPanel {
   }
 
   @Builder
-  sound() {
-    switchRow({ title: '系统音效', checked: r.prefs.systemEffects, toggle: (v: boolean) => r.settings(p => { p.systemEffects = v; }),
-      note: '关闭后使用原声播放' })
-    section({ title: '播放音量' })
-    Row() {
-      Slider({ value: this.volume, min: 0, max: 100, step: 1 }).layoutWeight(1)
-        .selectedColor(r.p.primary).blockColor(r.p.primary).accessibilityText('应用内音量')
-        .onChange((value: number, mode: SliderChangeMode) => {
-          this.volume = Math.round(value);
-          if (mode === SliderChangeMode.End || mode === SliderChangeMode.Click) r.settings(p => { p.volume = this.volume; });
-        })
-      Text(this.volume + '%').fontColor(r.p.primary).fontSize(16).width(50)
-    }
-  }
-
-  @Builder
   more($$: MoreArgs) {
     navRow({ icon: $r('app.media.ic_history'), name: '本书收听明细', tap: () => r.go('activity', $$.book.item_id, $$.book.title) })
     navRow({ icon: $r('app.media.ic_repeat'), name: '片段复听', tap: () => { r.panel = 'repeat'; }, detail: this.state.repeatA >= 0 ? '已开启' : '' })
@@ -369,7 +338,9 @@ export struct PlayerPanel {
   }
 
   build() {
-    if (this.panel === 'chapters' && this.state.book && r.player?.clock) {
+    if (this.panel === 'sound') {
+      SoundPanel()
+    } else if (this.panel === 'chapters' && this.state.book && r.player?.clock) {
       ReaderSheet({ title: '目录', scroll: false }) {
         Column() {
           Chapters({ book: this.state.book!, time: r.player!.clock!, at: this.state.position, inPlayer: true,
@@ -378,10 +349,9 @@ export struct PlayerPanel {
       }
     } else {
       ReaderSheet({ title: panels[this.panel] }) {
-        if (this.panel === 'speed') { speedChoices() }
+        if (this.panel === 'speed') { SpeedOptions({ current: true }) }
         else if (this.panel === 'source') { playbackChoices(true) }
         else if (this.panel === 'timer') { this.sleep() }
-        else if (this.panel === 'sound') { this.sound() }
         else if (this.panel === 'skip') { this.skip() }
         else if (this.panel === 'repeat') { this.clipOptions() }
         else if (this.panel === 'more' && this.state.book) { this.more({ book: this.state.book! }) }

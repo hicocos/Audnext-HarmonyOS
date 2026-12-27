@@ -316,7 +316,8 @@ export struct ListeningPage {
         this.tool({ label: '目录', name: 'chapters', icon: $r('app.media.ic_list') })
         this.tool({ label: '倍速', name: 'speed', icon: $r('app.media.ic_speed'), enabled: this.state.speed !== 1 })
         this.tool({ label: '定时', name: 'timer', icon: $r('app.media.ic_timer'), enabled: !!(this.state.timerAt || this.state.timerEnd) })
-        this.tool({ label: '音效', name: 'sound', icon: $r('app.media.ic_equalizer') })
+        this.tool({ label: '音效', name: 'sound', icon: $r('app.media.ic_equalizer'),
+          enabled: !this.state.soundIssue && (r.prefs.effect !== 'original' || r.prefs.skipSilence) })
         this.tool({ label: '书签', name: 'bookmarks', icon: $r('app.media.ic_bookmarks') })
         this.tool({ label: '更多', name: 'more', icon: $r('app.media.ic_more_horiz') })
       }.width('100%').constraintSize({ maxWidth: 440 }).padding(4).attributeModifier(new Glass(r.pp, 28))

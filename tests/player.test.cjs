@@ -429,3 +429,84 @@ test('finish-current-chapter timer spans a track boundary and prevents further p
     assert.equal(player.snapshot.position, 77000)
   } finally { Date.now = original }
 })
+
+test('manual seek does not wait on a preparing speculative track', {timeout: 2000}, async()=>{
+  const {player, output, selected} = setup()
+  const select = player.api.select.bind(player.api)
+  player.api.select = async (...args) => {
+    const result = await select(...args)
+    return args[2] ? {...result,state:'preparing',retry_after_seconds:120} : result
+  }
+  let entered
+  const waiting = new Promise(resolve=>{ entered = resolve })
+  player.api.system = {...services,wait:()=>{entered();return new Promise(()=>{})}}
+  await player.open('book')
+  output.isBuffered = true
+  output.tick(54000,54000)
+  await waiting
+  await player.seek(153000)
+  assert.equal(player.snapshot.position,153000)
+  assert.equal(output.sources[1].offset,93000)
+  assert.equal(selected.at(-1).if_target_id,undefined)
+})
+
+test('processing on/off and native seek preserve the same media resource, session and requested speed', async()=>{
+  const {player, output, selected, requests} = setup({start:87000})
+  let enhanced = false
+  output.needsReload = rate => rate === 1.15 && !enhanced
+  output.nativeSeek = () => !enhanced
+  const load = output.load.bind(output)
+  output.load = async (...args) => { await load(...args); enhanced = args[3] === 1.15; output.actualRate = args[3] }
+  await player.open('book')
+  player.setSpeed(1.15)
+  await player.settled()
+  assert.ok(enhanced)
+  assert.equal(player.snapshot.speed,1.15)
+  assert.equal(player.snapshot.position,87000)
+  assert.equal(output.sources.at(-1).offset,27000)
+  await player.seek(111000)
+  assert.equal(output.sources.at(-1).offset,51000)
+  assert.equal(output.isPlaying,true)
+  assert.equal(requests.filter(r=>r.url.endsWith('/playback/sessions')).length,1)
+  assert.equal(selected.length,0)
+})
+
+test('a custom audio startup failure switches to basic playback at the original offset', async()=>{
+  const {ProcessingError} = require('../.cache/tests/Player')
+  const {player, output, selected} = setup({start:76000})
+  let enhanced = false, tried = false
+  const load = output.load.bind(output)
+  output.needsReload = rate => rate === 1.15 && !enhanced && !tried
+  output.load = async (...args) => {
+    await load(...args)
+    enhanced = args[3] === 1.15 && !tried
+    output.actualRate = tried ? 1.25 : args[3]
+    output.soundIssue = tried ? '原声' : ''
+  }
+  output.play = async () => {
+    if (enhanced) { tried = true; throw new ProcessingError() }
+    output.isPlaying = true
+  }
+  await player.open('book')
+  player.setSpeed(1.15)
+  await player.settled()
+  assert.equal(output.isPlaying,true)
+  assert.equal(output.sources.length,3)
+  assert.equal(player.snapshot.speed,1.25)
+  assert.equal(player.snapshot.soundIssue,'原声')
+  assert.equal(player.snapshot.position,76000)
+  assert.equal(selected.length,0)
+})
+
+test('per-title speed loads before playback, and unsupported custom intervals are ignored',async()=>{
+  const {player,output} = setup()
+  player.speedFor = item => item==='book' ? 1.35 : 0.8
+  await player.open('book')
+  assert.equal(output.sources[0].speed,1.35)
+  for(const value of [1.137,1.001,NaN,-1,5]) player.setSpeed(value)
+  assert.equal(player.snapshot.speed,1.35)
+  for(let n=10;n<=60;++n){
+    player.setSpeed(n/20)
+    assert.equal(output.rate,n/20)
+  }
+})
