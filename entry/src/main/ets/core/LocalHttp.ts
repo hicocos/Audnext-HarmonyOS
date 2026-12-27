@@ -6,7 +6,7 @@ import { NetworkError, RequestSpec, ResponseData } from './Site';
 const BAD = '局域网站点返回的 HTTP 响应不完整或格式不正确';
 const LIMIT = '站点返回的数据过大';
 const SITE_HEADERS = ['Accept', 'Cache-Control', 'Content-Type', 'X-Avatar-Upload', 'Idempotency-Key',
-  'Cookie', 'Origin', 'Range', 'If-Match', 'Accept-Encoding'];
+  'Cookie', 'Origin', 'Range', 'If-Match', 'If-None-Match', 'Accept-Encoding'];
 
 export interface LocalRequest {
   endpoint: LocalEndpoint;
@@ -18,7 +18,7 @@ export function localRequest(spec: RequestSpec, encode: (value: string) => Uint8
   const endpoint = localEndpoint(spec.url.slice(0, split));
   const path = spec.url.slice(split);
   if (endpoint.origin !== spec.url.slice(0, split) || !/^\/api\/v1\/[a-zA-Z0-9_-]+(?:\/[a-zA-Z0-9_-]+)*(?:\?[\x21-\x7e]*)?$/.test(path) ||
-    /[\\#]/.test(path) || !['GET', 'POST', 'PUT', 'DELETE', 'HEAD'].includes(spec.method) ||
+    /[\\#]/.test(path) || !['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD'].includes(spec.method) ||
     (!['GET', 'HEAD'].includes(spec.method) && spec.headers.Origin !== endpoint.origin)) {
     throw new Error('请核对局域网站点地址');
   }
@@ -31,7 +31,7 @@ export function localRequest(spec: RequestSpec, encode: (value: string) => Uint8
       (key === 'Origin' && value !== endpoint.origin)) throw new Error('站点请求头无效');
     if (key !== 'Accept-Encoding') lines.push(key + ': ' + value);
   }
-  if (body.byteLength || spec.method === 'POST' || spec.method === 'PUT') lines.push('Content-Length: ' + body.byteLength);
+  if (body.byteLength || ['POST', 'PUT', 'PATCH'].includes(spec.method)) lines.push('Content-Length: ' + body.byteLength);
   const head = encode(lines.join('\r\n') + '\r\n\r\n');
   const data = new Uint8Array(head.byteLength + body.byteLength);
   data.set(head);
