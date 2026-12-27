@@ -24,6 +24,27 @@ export function offlineTitles(copies: Download[], history: Resume[], recentOnly:
   return books;
 }
 
+// Show the local journal immediately. An acknowledged (even empty) server
+// shelf supersedes all rows except newer, still unconfirmed listening.
+export function continueBooks(history: Resume[], library: string, confirmed?: Book[]): Book[] {
+  const list: Book[] = [];
+  const items = new Set<string>();
+  for (const row of history) {
+    const book = row.book;
+    if (confirmed && !row.pending || library && book.library_id !== library ||
+      row.position.media_version_id !== book.media_version_id || items.has(book.item_id)) continue;
+    items.add(book.item_id);
+    list.push({ ...book, card: { ...book.card, progress_ms: row.position.book_ms } });
+    if (list.length === 12) break;
+  }
+  for (const book of confirmed ?? []) {
+    if (items.has(book.item_id)) continue;
+    items.add(book.item_id);
+    list.push(book);
+  }
+  return list;
+}
+
 export function matchesBook(book: Book, text: string): boolean {
   const words = text.trim().toLowerCase().split(/\s+/).filter(Boolean);
   if (!words.length) return true;

@@ -1,16 +1,17 @@
 import { i18n } from '@kit.LocalizationKit';
+import { Discovery } from '../core/Discovery';
 import { HomeCache } from '../core/HomeCache';
 import { dateKey } from '../core/History';
 import { Listening } from '../core/Library';
 import { SubtitleStore } from '../core/TimedText';
 import { Book, Bookmark, Collection, Entry, Home, Library, Page, Profile, entryBook } from '../core/Models';
-import { collectionBody, collectionPath, discover, favorites, Inbox, isFavorite, libraries, params,
+import { collectionBody, collectionPath, favorites, Inbox, isFavorite, libraries, params,
   allPages, catalog, missingEntries } from '../core/Library';
 import { ApiError, Client, NetworkError, explain, safeId } from '../core/Site';
 import { Store } from '../core/Store';
 import { Branch, Journal, Resume } from '../core/Sync';
 import { Notes } from '../core/Notes';
-import { Orders, unavailable } from '../core/Orders';
+import { continueBooks, offlineTitles, Orders, unavailable } from '../core/Orders';
 import { Downloads } from '../core/Downloads';
 import { NativeServices } from '../platform/Database';
 import { randomId } from '../platform/Network';
@@ -34,6 +35,9 @@ export class Books {
   warm?: (path: string, large: boolean, prefetch: boolean) => void;
   leadChanged?: (book: Book) => void;
   @Trace recent: Book[] = [];
+  @Trace recentReady: boolean = false;
+  @Trace usingCopies: boolean = false;
+  @Trace denied: boolean = false;
   @Trace favoriteBooks: Book[] = [];
   @Trace collections: Collection[] = [];
   @Trace localLists: boolean = false;
@@ -48,6 +52,12 @@ export class Books {
   @Trace subtitleLines: number = 0;
   @Trace unheard: boolean = true;
   @Trace picks: Book[] = [];
+  @Trace roaming: Book[] = [];
+  @Trace featured?: Book;
+  @Trace nextPicks: boolean = false;
+  @Trace paging: boolean = false;
+  @Trace moreError: string = '';
+  private selection?: Discovery;
   @Trace libraries: Library[] = [];
   @Trace library: string = '';
   @Trace busy: boolean = false;
@@ -152,6 +162,15 @@ export class Books {
     this.db.write(this.api.owner, 'prefs', 'readAnnouncement', this.read);
   }
 
+  get continued(): Book[] {
+    if (!this.online() || this.usingCopies) {
+      return offlineTitles(this.downloads?.list() ?? [], this.history, true)
+        .filter((book: Book) => !this.library || book.library_id === this.library);
+    }
+    if (this.denied) return [];
+    return continueBooks(this.history, this.library, this.recentReady ? this.recent : undefined);
+  }
+
   get libraryName(): string {
     return this.libraries.find((v: Library) => v.library_id === this.library)?.name ?? '全部书库';
   }
@@ -199,7 +218,13 @@ export class Books {
     this.library = id;
     this.db.write(this.api.owner, 'prefs', 'library', id);
     this.recent = [];
+    this.recentReady = false;
+    this.usingCopies = false;
+    this.denied = false;
     this.picks = [];
+    this.roaming = [];
+    this.featured = undefined;
+    this.selection = undefined;
     this.home = undefined;
     this.preview = undefined;
     this.loadedAt = 0;
@@ -253,6 +278,9 @@ export class Books {
     let denied = false;
     const discard = (): void => {
       denied = true;
+      this.denied = true;
+      this.usingCopies = false;
+      this.recent = [];
       this.home = undefined;
       this.preview = undefined;
       this.cachedHome.clear();
@@ -292,9 +320,13 @@ export class Books {
     const listening = this.api.get<Page<Entry>>(recent).then((page: Page<Entry>) => {
       if (read !== this.recentId || denied) return;
       this.recent = page.items.map((entry: Entry) => entryBook(entry));
+      this.denied = false;
+      this.recentReady = true;
+      this.usingCopies = false;
       this.warmCovers(this.recent, true);
     }).catch((e: Error) => {
-      if (read !== this.recentId) return;
+      if (read !== this.recentId || denied) return;
+      this.usingCopies = !this.recentReady && unavailable(e);
       if (e instanceof ApiError && [403, 401, 410].includes(e.status)) {
         discard();
         this.recent = [];
@@ -322,7 +354,11 @@ export class Books {
     const id = ++this.recentId;
     const path = 'me/continue' + params({ 'library_id': this.library, 'limit': '60', 'preview': 'true' });
     const entries = await allPages<Entry>(this.api, path);
-    if (id === this.recentId) this.recent = entries.map((e: Entry) => entryBook(e));
+    if (id !== this.recentId) return;
+    this.recent = entries.map((e: Entry) => entryBook(e));
+    this.recentReady = true;
+    this.denied = false;
+    this.usingCopies = false;
   }
 
   async notifications(): Promise<void> {
@@ -339,21 +375,52 @@ export class Books {
 
   async discover(): Promise<void> {
     const id = ++this.discoverId;
+    this.paging = false;
+    this.moreError = '';
+    this.nextPicks = false;
+    if (!this.online()) {
+      this.loadingPicks = false;
+      return;
+    }
     this.loadingPicks = true;
     this.discoverError = '';
     try {
-      let result = await this.api.get<Page<Book>>(catalog({ library: this.library, audio: true,
-        limit: 30, progress: 'not_started' }));
+      const feed = new Discovery(this.api, this.library);
+      await feed.load();
       if (id !== this.discoverId) return;
-      this.unheard = result.items.length > 0;
-      if (!result.items.length) {
-        result = await this.api.get<Page<Book>>(catalog({ library: this.library, audio: true, limit: 30 }));
-      }
-      if (id === this.discoverId) this.picks = discover(result.items, new Date().toDateString());
+      this.selection = feed;
+      this.unheard = feed.unheard;
+      this.nextPicks = feed.more;
+      this.roaming = feed.roaming;
+      this.picks = feed.items;
     } catch (e) {
-      if (id === this.discoverId) this.discoverError = explain(e as Error);
+      if (id === this.discoverId) {
+        this.discoverError = explain(e as Error);
+        this.picks = [];
+        this.roaming = [];
+        this.selection = undefined;
+      }
     } finally {
       if (id === this.discoverId) this.loadingPicks = false;
+    }
+  }
+
+  async morePicks(): Promise<void> {
+    const feed = this.selection;
+    if (!feed?.more || this.loadingPicks || this.paging || !this.online()) return;
+    const id = this.discoverId;
+    this.paging = true;
+    this.moreError = '';
+    try {
+      await feed.next();
+      if (id !== this.discoverId || this.selection !== feed) return;
+      this.nextPicks = feed.more;
+      this.roaming = feed.roaming;
+      this.picks = feed.items;
+    } catch (e) {
+      if (id === this.discoverId) this.moreError = explain(e as Error);
+    } finally {
+      if (id === this.discoverId) this.paging = false;
     }
   }
 

@@ -54,9 +54,10 @@ export struct HomePage {
       .accessibilityGroup(true).onClick(() => r.go('journal'))
   }
 
-  private candidates(): Book[] {
-    const list = !r.connected ? offlineTitles(r.copies, this.data.history) :
-      this.data.recent.slice();
+  @Computed
+  get candidates(): Book[] {
+    const list = !r.connected || this.data.usingCopies ? offlineTitles(r.copies, this.data.history, true)
+      .filter((book: Book) => !this.data.library || book.library_id === this.data.library) : this.data.continued;
     const current = r.audio.book;
     if (current && r.audio.message !== '已听完') {
       return [current].concat(list.filter((b: Book) => b.item_id !== current.item_id));
@@ -66,7 +67,7 @@ export struct HomePage {
 
   private added(): Book[] {
     if (!r.connected) return [];
-    const id = this.candidates()[0]?.item_id ?? this.data.home?.recently_added?.[0]?.item_id;
+    const id = this.candidates[0]?.item_id ?? this.data.home?.recently_added?.[0]?.item_id;
     return this.overview?.recently_added?.filter((v: Book) => v.item_id !== id) ?? [];
   }
 
@@ -184,9 +185,9 @@ export struct HomePage {
         }.width('100%').padding(13).backgroundColor(r.p.selected).borderRadius(19).margin({ bottom: 10 })
           .accessibilityGroup(true).onClick(() => r.go('sync'))
       }
-      if (this.candidates().length) {
-        this.banner({ book: this.candidates()[0], resume: true })
-      } else if (!r.connected) {
+      if (this.candidates.length) {
+        this.banner({ book: this.candidates[0], resume: true })
+      } else if (!r.connected || this.data.usingCopies) {
         hint({ title: '网络未连接', message: '联网后可查看书库和其他设备的收听记录。', icon: $r('app.media.ic_cloud_off') })
       } else if (this.data.busy) {
         Column() {
@@ -205,10 +206,10 @@ export struct HomePage {
           glyph({ icon: $r('app.media.ic_chevron_right'), color: r.p.muted, size: 19 })
         }.width('100%').padding(16).attributeModifier(new Glass(r.p, 19)).onClick(() => r.go('downloads'))
       } else if (this.data.error && r.connected) { failure({ message: this.data.error, retry: () => this.data.refreshHome() }) }
-      if (this.candidates().length > 1) {
+      if (this.candidates.length > 1) {
         Column() {
           section({ title: '最近收听', label: '全部在听', more: () => r.select(3, 0) })
-          ForEach(this.candidates().slice(1, 4), (book: Book) => {
+          ForEach(this.candidates.slice(1, 4), (book: Book) => {
             BookRow({ book: book })
           }, (book: Book) => book.item_id)
         }.margin({ top: 13 })
@@ -233,7 +234,7 @@ export struct HomePage {
         }.width('100%').padding({ top: 13, bottom: 13 }).borderRadius(21)
           .backgroundColor(alpha(r.p.light, 0.75)).margin({ top: 18 })
       }
-      if (r.connected && !this.data.busy && !this.data.error && !this.candidates().length && !this.data.home?.recently_added?.length) {
+      if (r.connected && !this.data.busy && !this.data.error && !this.candidates.length && !this.data.home?.recently_added?.length) {
         hint({ title: '还没有可收听的书', message: '可以在「发现」中查看有权访问的书库。', icon: $r('app.media.ic_library_books') })
       }
     }.width('100%').padding({ left: 19, right: 19, top: 6, bottom: reach() })

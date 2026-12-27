@@ -1257,8 +1257,14 @@ export class Reader {
 
   lead(): Book | undefined {
     const data = this.books;
-    if (!this.connected) return this.audio.book ?? offlineTitles(this.copies, data?.history ?? [])[0];
-    return this.audio.book ?? data?.recent[0] ?? data?.home?.recently_added[0] ?? data?.history[0]?.book;
+    if (this.audio.book) return this.audio.book;
+    if (!this.connected || data?.usingCopies) {
+      return offlineTitles(this.copies, data?.history ?? []).find(book => !data?.library || book.library_id === data.library);
+    }
+    if (data?.denied) return undefined;
+    const suggestion = this.tab === 1 ? data?.featured : undefined;
+    return data?.continued[0] ?? suggestion ?? data?.home?.recently_added?.find(book =>
+      book.card?.has_audio !== false && (!book.availability || book.availability === 'available'));
   }
 
   expand(start: boolean): void {

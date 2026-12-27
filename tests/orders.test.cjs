@@ -110,3 +110,13 @@ test('dragging across album boundaries never splits a neighboring group or remov
     }
   }
 })
+
+test('resume candidates retain only newer local changes once the continue shelf arrives', () => {
+  const { continueBooks } = require('../.cache/tests/Orders')
+  const row = {book:{...book,library_id:'bookcase'},position:{media_version_id:'v1',book_ms:1234}}
+  assert.equal(continueBooks([row],'bookcase')[0].card.progress_ms,1234)
+  assert.deepEqual(continueBooks([row],'other'),[])
+  assert.deepEqual(continueBooks([row],'',[]),[])
+  assert.equal(continueBooks([{...row,pending:true}],'',[book])[0].card.progress_ms,1234)
+  assert.equal(continueBooks([{...row,pending:true}],'',[book]).length,1)
+})

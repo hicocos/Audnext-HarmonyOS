@@ -76,3 +76,23 @@ test('related titles follow volume order across pages, skipping the open book, d
   assert.ok(requests.every(s=>s.includes('series_id=s')&&s.includes('sort=volume')))
   assert.equal(list.more,false)
 })
+
+test('discover appends without reshuffling or duplicating a strip and bounds a repeated cursor', async()=>{
+  const {Discovery,selection} = require('../.cache/tests/Discovery')
+  const {fixture,response} = require('./fixtures.cjs')
+  const books=Array.from({length:30},(_,i)=>whole(String(i)))
+  const {client}=fixture((_,path)=>{
+    if (!path.includes('listening=not_started')) return response({items:[books[0],a,b,a]})
+    return response({items:path.includes('cursor=second')?[books[1],c]:books,next_cursor:'second'})
+  })
+  const feed = new Discovery(client,'library')
+  await feed.load()
+  const first = selection(feed.items)
+  assert.equal(first.strip.length,12)
+  assert.equal(feed.roaming.length,2)
+  await feed.next()
+  assert.equal(feed.more,false)
+  assert.deepEqual(selection(feed.items).strip,first.strip)
+  assert.deepEqual(selection(feed.items).carousel,first.carousel.concat(c))
+  assert.deepEqual(selection([b]),{carousel:[b],strip:[]})
+})

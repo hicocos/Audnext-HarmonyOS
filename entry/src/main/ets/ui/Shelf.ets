@@ -129,7 +129,13 @@ export struct ShelfPage {
   get connected(): boolean { return r.connected; }
 
   @Computed
-  get resumed(): Book[] { return offlineTitles(r.copies, this.data.history, true); }
+  get resumed(): Book[] {
+    return offlineTitles(r.copies, this.data.history, true)
+      .filter((book: Book) => !this.data.library || book.library_id === this.data.library);
+  }
+
+  @Computed
+  get listening(): Book[] { return this.data.continued; }
 
   @Monitor('connected')
   networkChanged(): void {
@@ -181,7 +187,7 @@ export struct ShelfPage {
   @Builder
   content() {
     Column() {
-      if (!r.connected && r.shelf === 0) {
+      if ((!r.connected || this.data.usingCopies) && r.shelf === 0) {
         section({ title: '可离线续听', label: r.copies.length ? '全部下载' : '', more: () => this.switchPage(3) })
         ForEach(this.resumed.slice(0, this.shown), (book: Book) => {
           BookRow({ book: book, listen: () => r.listenLocal(book.item_id) })
@@ -195,10 +201,10 @@ export struct ShelfPage {
         failure({ message: this.data.shelfError, retry: () => this.data.shelf(r.shelf) })
       } else if (r.shelf === 0) {
         section({ title: '最近在听', label: '已听完', more: () => r.go('history') })
-        ForEach(this.data.recent.slice(0, this.shown), (book: Book) => {
+        ForEach(this.listening.slice(0, this.shown), (book: Book) => {
           BookRow({ book: book })
         }, (book: Book) => book.item_id + '/' + (book.card?.progress_ms ?? 0))
-        if (!this.data.recent.length && !this.data.loadingShelf) {
+        if (!this.listening.length && !this.data.loadingShelf) {
           hint({ title: '还没有在听的书', message: '到「发现」选一本喜欢的书。' })
         }
       } else if (r.shelf === 1) {
