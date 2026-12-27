@@ -108,6 +108,7 @@ export struct UpdateSheet {
     const asset = r.releaseInfo?.asset;
     if (!context || !asset || !this.bytes || this.saving || !this.verified) return;
     this.saving = true;
+    r.savingUpdate = true;
     this.issue = '';
     try {
       this.saved = await exportFile(context, asset.name, this.bytes, () => !this.signal.stopped);
@@ -116,6 +117,7 @@ export struct UpdateSheet {
       this.issue = '保存失败，请选择有足够空间的目录';
     } finally {
       this.saving = false;
+      r.savingUpdate = false;
     }
   }
 

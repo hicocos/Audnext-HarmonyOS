@@ -3,7 +3,27 @@ import { Configuration } from '@kit.AbilityKit';
 import { window } from '@kit.ArkUI';
 import { systemShare } from '@kit.ShareKit';
 import { parseBookLink } from '../core/Sharing';
+import { rpc } from '@kit.IPCKit';
+import { CardAction } from '../core/Cards';
 import { r } from '../model/Reader';
+
+class CardReply implements rpc.Parcelable {
+  private accepted: boolean;
+
+  constructor(accepted: boolean) {
+    this.accepted = accepted;
+  }
+
+  marshalling(message: rpc.MessageSequence): boolean {
+    message.writeBoolean(this.accepted);
+    return true;
+  }
+
+  unmarshalling(message: rpc.MessageSequence): boolean {
+    this.accepted = message.readBoolean();
+    return true;
+  }
+}
 
 export default class EntryAbility extends UIAbility {
   private launch?: Want;
@@ -11,6 +31,18 @@ export default class EntryAbility extends UIAbility {
 
   onCreate(want: Want): void {
     this.launch = want;
+    try {
+      this.callee.on('controlReader', (message: rpc.MessageSequence): rpc.Parcelable => {
+        try {
+          const raw = message.readString();
+          if (this.ready && raw.length < 1024) {
+            const action = JSON.parse(raw) as CardAction;
+            if (action && action.command !== 'resume') return new CardReply(r.cardControl(action));
+          }
+        } catch {}
+        return new CardReply(false);
+      });
+    } catch {}
   }
 
   async onWindowStageCreate(stage: window.WindowStage): Promise<void> {
@@ -28,6 +60,13 @@ export default class EntryAbility extends UIAbility {
   }
 
   private async receive(want: Want): Promise<void> {
+    const card = want.parameters?.['readerCard'];
+    if (card === 'resume') {
+      const action: CardAction = { command: 'resume', ticket: String(want.parameters?.['ticket'] ?? ''),
+        formId: String(want.parameters?.['formId'] ?? '') };
+      if (r.cardControl(action)) return;
+    }
+    if (card === 'open' && r.audio.book) r.expand(false);
     if (want.parameters?.['player'] === true && r.audio.book) r.expand(false);
     if (want.action !== 'ohos.want.action.sendData' || !canIUse('SystemCapability.Collaboration.SystemShare')) return;
     const client = r.client;
@@ -59,6 +98,7 @@ export default class EntryAbility extends UIAbility {
 
   async onDestroy(): Promise<void> {
     this.ready = false;
+    try { this.callee.off('controlReader'); } catch {}
     await r.shutdown();
   }
 }

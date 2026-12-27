@@ -32,6 +32,7 @@ export class SystemControls {
   private tick: number = 0;
   private position: number = 0;
   private warned: boolean = false;
+  onCover?: (url: string, pixels: image.PixelMap) => void;
   changeSpeed?: (speed: number) => void;
   toggleFavorite?: (assetId: string) => void;
   private favoriteListener?: (assetId: string) => void;
@@ -148,6 +149,7 @@ export class SystemControls {
       if (url) {
         this.art.load(url, true).then(result => {
           if (result && !this.closed && this.session === session && this.key === key) {
+            this.onCover?.(url, result.pixels);
             session.setAVMetadata(this.metadata(state, favorite, result.pixels)).catch(() => {});
           }
         });

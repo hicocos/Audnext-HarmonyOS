@@ -1,5 +1,7 @@
 {
   "string": [
+    { "name": "card_name", "value": "Audnext · 继续收听" },
+    { "name": "card_description", "value": "从桌面继续播放有声书，快退、快进或添加书签。" },
     { "name": "module_desc", "value": "连接自己的 Audnext 站点，随时接着听。" }
   ]
 }

@@ -29,7 +29,7 @@ async function readerSession(ctx, wire, user, password) {
     '../platform/Storage': {AudioFiles:Disk,unmetered:()=>false,networkType:()=>wire.online?'wifi':'offline'},
     '../platform/Loopback': {Loopback:class {constructor(){const channel=bridge();channels.push(channel);return channel.loop}}},
     '../platform/HarmonyOutput': {HarmonyOutput},
-    '../platform/SystemControls': {SystemControls:class {update(){} async close(){}}},
+    '../platform/Desktop': {}, '../platform/SystemControls': {SystemControls:class {update(){} async close(){}}},
     '../platform/Artwork': {Artworks:class {async load(){} close(){}}},
     '../ui/Theme': {Palette:class {}, Preferences:class {
       speed=1; volume=100; fade=0; playback='auto'; back=15; forward=15; automatic=true

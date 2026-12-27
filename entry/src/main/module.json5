@@ -34,6 +34,19 @@
         ]
       }
     ],
+    "extensionAbilities": [
+      {
+        "name": "ReaderFormAbility",
+        "srcEntry": "./ets/cards/ReaderFormAbility.ets",
+        "label": "$string:card_name",
+        "description": "$string:card_description",
+        "type": "form",
+        "exported": false,
+        "metadata": [
+          { "name": "ohos.extension.form", "resource": "$profile:form_config" }
+        ]
+      }
+    ],
     "requestPermissions": [
       { "name": "ohos.permission.INTERNET" },
       { "name": "ohos.permission.GET_NETWORK_INFO" },

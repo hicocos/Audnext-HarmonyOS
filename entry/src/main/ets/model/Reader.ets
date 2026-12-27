@@ -1,3 +1,6 @@
+import { DesktopCards } from '../platform/Desktop';
+import { CardAction } from '../core/Cards';
+import { clock } from '../core/Timeline';
 import { SkipStore } from '../core/SkipStore';
 import { Download, Downloads, validCopy } from '../core/Downloads';
 import { BatchState, CopyBatch } from '../core/CopyBatch';
@@ -135,6 +138,8 @@ export class Reader {
   private network = new HarmonyTransport();
   private vault = new SystemVault();
   private controls?: SystemControls;
+  private cards?: DesktopCards;
+  savingUpdate: boolean = false;
   private output?: HarmonyOutput;
   private timer: number = -1;
   private notice: number = -1;
@@ -188,6 +193,10 @@ export class Reader {
     } catch (e) {
       if (id !== this.lifecycle) return;
       this.loginError = this.db ? explain(e as Error) : '无法打开本机数据库，请检查存储空间并重新启动';
+    }
+    if (this.db && canIUse('SystemCapability.Ability.Form')) {
+      this.cards = new DesktopCards(context, this.db, () => this.updateDesktop());
+      this.cards.refresh();
     }
     this.appearance();
     clearInterval(this.timer);
@@ -246,7 +255,7 @@ export class Reader {
   }
 
   async check(automatic: boolean = false): Promise<void> {
-    if (this.checking || (automatic && (!this.prefs.updates || !this.visible || !this.db))) return;
+    if (this.checking || this.savingUpdate || (automatic && (!this.prefs.updates || !this.visible || !this.db))) return;
     const lifecycle = this.lifecycle;
     if (automatic) {
       if (!checkDue(this.updates, Date.now())) {
@@ -326,6 +335,7 @@ export class Reader {
       this.pp.move = false;
     }
     this.bars();
+    this.updateDesktop();
   }
 
   private bars(): void {
@@ -679,6 +689,11 @@ export class Reader {
     this.books = books;
     if (this.connected) books.notes.flush().catch(() => {});
     const controls = new SystemControls(this.context!, player, this.art);
+    controls.onCover = (path, pixels) => {
+      if (this.player === player && !this.prefs.privateWidget && !this.closing) {
+        this.cards?.received(path, pixels).catch(() => {});
+      }
+    };
     controls.changeSpeed = (speed: number) => {
       if (this.player === player) this.changeSpeed(speed);
     };
@@ -713,6 +728,7 @@ export class Reader {
       if (client === this.client) this.run(() => books.refreshHome());
     };
     this.applyPlayback();
+    this.updateDesktop();
     this.waiting = downloads.waiting();
     this.checkAt = 0;
     downloads.restore();
@@ -735,6 +751,7 @@ export class Reader {
       if (this.visible && this.tab === 0) books.refreshToday();
       this.syncSignal++;
       books.history = journal.history(48);
+      if (!this.audio.book) this.updateDesktop();
     };
     client.onExpired = () => {
       if (client === this.client && !this.closing) {
@@ -769,6 +786,39 @@ export class Reader {
       this.trackFavorite = favorite;
     }
     this.controls?.update(this.audio, favorite);
+    this.updateDesktop();
+  }
+
+  private updateDesktop(): void {
+    if (!this.cards || this.closing) return;
+    this.cards.show(this.client?.owner ?? '', this.audio, this.books?.history[0],
+      this.prefs.privateWidget, this.p.dark, this.p.primary, this.art);
+  }
+
+  cardControl(value: CardAction): boolean {
+    const player = this.player;
+    const books = this.books;
+    if (this.closing || !player || !books || !this.cards?.accepts(value)) return false;
+    const command = value.command;
+    if (command === 'resume') {
+      const recent = books.history[0];
+      if (!recent) return false;
+      this.play(recent.book);
+    } else if (command === 'back' || command === 'forward') {
+      player.jump(command === 'forward');
+    } else if (command === 'play') {
+      player.play();
+    } else if (command === 'pause') {
+      player.pause();
+    } else if (command === 'mark') {
+      const book = this.audio.book;
+      const point = player.clock?.point(this.audio.position);
+      if (!book || !point || book.media_version_id !== point.media_version_id) return false;
+      books.notes.edit(book, point, '');
+      this.message('已在 ' + clock(point.book_ms) + ' 添加书签');
+      if (this.connected) books.notes.flush().catch(() => {});
+    } else return false;
+    return true;
   }
 
   async toggleTrack(assetId?: string): Promise<void> {
@@ -901,6 +951,7 @@ export class Reader {
   private async releaseAccount(logout: boolean, keepActive: boolean): Promise<void> {
     const client = this.client;
     if (client) client.onExpired = undefined;
+    if (!keepActive) this.cards?.clear(client?.owner ?? '');
     this.skips?.close();
     this.skips = undefined;
     this.pendingSkips = 0;
@@ -926,6 +977,12 @@ export class Reader {
       this.output = undefined;
       this.controls = undefined;
       this.sync = undefined;
+      if (keepActive && client && this.cards) {
+        try {
+          this.cards.show(client.owner, emptyPlayer(), this.journal?.history(1)[0],
+            this.prefs.privateWidget, this.p.dark, this.p.primary);
+        } catch { this.cards.clear(client.owner); }
+      }
       this.journal = undefined;
       this.art?.close();
       this.art = undefined;
@@ -984,13 +1041,14 @@ export class Reader {
 
   background(): void {
     this.foreground = false;
-    if (this.panel === 'newRelease') this.panel = '';
+    if (this.panel === 'newRelease' && !this.savingUpdate) this.panel = '';
     this.sync?.flush().catch(() => {});
   }
 
   resume(): void {
     if (this.foreground) return;
     this.foreground = true;
+    this.cards?.refresh();
     const moving = this.systemMotion;
     this.readNotifications();
     this.readMotion();
@@ -1047,6 +1105,8 @@ export class Reader {
     this.foreground = false;
     this.mainWindow = undefined;
     this.destroying = this.leave(false, true).finally(async () => {
+      await this.cards?.close().catch(() => {});
+      this.cards = undefined;
       this.loop.destroy();
       this.network.local = undefined;
       this.localNetwork?.close();

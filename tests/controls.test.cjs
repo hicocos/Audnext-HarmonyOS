@@ -175,3 +175,20 @@ test('a failed state write does not leave a continuous task running while paused
   assert.deepEqual(tasks, ['start', 'stop'])
   assert.equal(actions.filter(v=>v==='warning').length,1)
 })
+
+test('desktop controls drop stale tickets, hidden book metadata and duplicate play commands', () => {
+  const {cardView,acceptsCard} = require('../.cache/tests/Cards')
+  const audio = {...emptyPlayer(),book:{title:'潮汐',item_id:'id'}, position:5000, duration:10000, requested:true}
+  const card = cardView(audio,true,undefined,true,false,'#00695C')
+  assert.equal(card.title,'Audnext')
+  assert.equal(card.detail,'正在收听')
+  assert.equal(card.progress,0)
+  card.ticket = 'current'
+  const command = {formId:'2',ticket:'current',command:'mark'}
+  assert.equal(acceptsCard(command,['2'],card),true)
+  assert.equal(acceptsCard({...command,ticket:'previous'},['2'],card),false)
+  assert.equal(acceptsCard({...command,command:'play'},['2'],card),false)
+  assert.equal(acceptsCard(command,['3'],card),false)
+  assert.equal(cardView(audio,true,undefined,false,true,'#83DCC6').progress,50)
+  assert.equal(cardView(audio,false,undefined,false,true,'#83DCC6').active,false)
+})

@@ -71,7 +71,7 @@ const { Reader } = arkts('model/Reader', {
   '../platform/LocalNetwork': {},
   '../ui/Theme': { Palette: class {}, Preferences: class { speed = 1 } },
   '../platform/Loopback': { Loopback: class { destroy() {} } },
-  '../platform/Artwork': {}, '../platform/HarmonyOutput': {}, '../platform/SystemControls': {},
+  '../platform/Artwork': {}, '../platform/HarmonyOutput': {}, '../platform/Desktop': {}, '../platform/SystemControls': {},
   '../platform/Storage': {networkType: () => 'wifi'}
 })
 

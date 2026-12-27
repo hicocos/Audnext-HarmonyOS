@@ -53,10 +53,29 @@ def verify(data):
         require(len(module["abilities"]) == 1 and module["abilities"][0]["name"] == "EntryAbility", "Ability 列表变化")
         require(module["abilities"][0]["backgroundModes"] == ["audioPlayback"], "后台模式不匹配")
         require({p["name"] for p in module["requestPermissions"]} == PERMISSIONS, "请核对权限变化")
+        extensions = module.get("extensionAbilities", [])
+        require(len(extensions) == 1, "扩展数量不匹配")
+        service = extensions[0]
+        require(service["name"] == "ReaderFormAbility" and service["type"] == "form"
+                and service["srcEntry"] == "./ets/cards/ReaderFormAbility.ets"
+                and service["exported"] is False, "服务卡片必须使用私有扩展")
+        require([(item["name"], item["resource"]) for item in service["metadata"]] ==
+                [("ohos.extension.form", "$profile:form_config")], "服务卡片配置错误")
+        forms = json.loads(hap.read("resources/base/profile/form_config.json"))["forms"]
+        require(len(forms) == 1 and forms[0]["name"] == "ReaderCard" and forms[0]["uiSyntax"] == "arkts"
+                and forms[0]["src"] == "./ets/cards/ReaderCard.ets" and forms[0]["isDynamic"] is True
+                and forms[0]["updateEnabled"] is False and forms[0]["defaultDimension"] == "2*4"
+                and set(forms[0]["supportDimensions"]) == {"2*2", "2*4"}, "桌面服务卡片声明错误")
+        components = json.loads(hap.read("ets/widget/component_collection.json"))
+        require(list(components) == ["entry/src/main/ets/cards/ReaderCard.ets"]
+                and {"Button", "Progress", "Image", "Text"} <= set(next(iter(components.values()))),
+                "桌面服务卡片内容不匹配")
+        require(hap.read("ets/widgets.abc").startswith(b"PANDA\0\0\0"), "缺少服务卡片字节码")
         summary = json.loads(hap.read("pack.info"))["summary"]
         require(summary["app"]["bundleName"] == app["bundleName"], "pack.info 应用标识不匹配")
         require(summary["app"]["version"] == {"name": version, "code": app["versionCode"]}, "pack.info 版本不匹配")
         expected = {"module.json", "resources.index", "ets/modules.abc", "pack.info",
+                    "ets/widget/component_collection.json", "ets/widgets.abc", "resources/base/profile/form_config.json",
                     "resources/base/profile/main_pages.json", "resources/base/media/app_icon.png",
                     "resources/rawfile/kubai-icons.txt", "resources/rawfile/geetest.html"}
         media = ROOT / "entry/src/main/resources/base/media"
@@ -77,7 +96,7 @@ def verify(data):
         abc = hap.read("ets/modules.abc")
         require(abc.startswith(b"PANDA\0\0\0"), "未找到有效的 Ark 字节码头")
         for name in ("entryability/EntryAbility", "pages/Index", "model/Reader", "core/Player",
-                     "core/Sync", "platform/HarmonyOutput", "platform/NativeAudio"):
+                     "cards/ReaderFormAbility", "platform/Desktop", "core/Sync", "platform/HarmonyOutput", "platform/NativeAudio"):
             require(("/entry/ets/" + name + ";").encode() in abc, "缺少 ArkTS 模块 " + name)
         for path in sorted(names):
             content = hap.read(path)

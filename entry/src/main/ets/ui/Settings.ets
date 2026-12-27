@@ -1,11 +1,10 @@
 import { TabBody } from './TabBody';
-import { VERSION } from '../core/Release';
 import { sleepSetting } from './Sleep';
 import { effectLabel } from '../core/AudioSettings';
 import { adaptiveColor } from '../core/Colors';
 import { SpeedOptions } from './Sound';
 import { r } from '../model/Reader';
-import { accents, swatches, alpha, glyph, Glass, caption } from './Theme';
+import { accents, swatches, alpha, glyph, caption } from './Theme';
 import { header, link, navRow, reach, section, Segments, switchRow } from './Common';
 import { ActionEditor, shortcutLabel } from './HomeActions';
 import { ConfirmSheet, ReaderSheet } from './Drawer';
@@ -200,6 +199,12 @@ export struct SettingsPage {
           tap: () => { r.panel = 'clearSubtitles'; } })
       }
     }.width('100%').padding(12).backgroundColor(r.p.card).borderRadius(21)
+    section({ title: '桌面组件' })
+    Column() {
+      switchRow({ title: '隐藏桌面组件的书籍信息', checked: r.prefs.privateWidget,
+        toggle: (v: boolean) => r.settings(p => { p.privateWidget = v; }),
+        note: '隐藏书名、章节、封面和进度，保留播放控制' })
+    }.width('100%').padding(12).backgroundColor(r.p.card).borderRadius(21)
     section({ title: '收听记录' })
     Column() {
       navRow({ icon: $r('app.media.ic_calendar_month'), name: '收听日历', tap: () => r.go('calendar') })
@@ -221,19 +226,12 @@ export struct SettingsPage {
           detail: r.copies.length + ' 本', tap: () => r.go('downloads') })
       }
       navRow({ icon: $r('app.media.ic_network_check'), name: '连接检查', tap: () => r.go('connection'), detail: r.profile?.site.name })
-      navRow({ icon: $r('app.media.ic_sync'), name: '进度同步', tap: () => r.go('sync'), detail: r.pending ? r.pending + ' 条待同步' : '' })
+      navRow({ icon: $r('app.media.ic_sync'), name: '进度同步', tap: () => r.go('sync'), detail: r.pending + r.pendingSkips + r.finishes.length + (r.books?.pendingNotes ?? 0) ? '有待同步记录' : '' })
       navRow({ icon: $r('app.media.ic_cleaning_services'), name: '清理封面缓存', tap: () => {
         r.art?.clear();
         r.message('已清理内存中的封面缓存');
       } })
     }.width('100%').padding(8).backgroundColor(r.p.card).borderRadius(21)
-    section({ title: '关于' })
-    Column() {
-      navRow({ icon: $r('app.media.ic_info'), name: '关于 Audnext', tap: () => r.go('about'),
-        detail: r.release ? '新版本 ' + r.release : '版本 ' + VERSION })
-      switchRow({ title: '启动时检查更新', checked: r.prefs.updates,
-        toggle: (v: boolean) => r.settings(p => { p.updates = v; }) })
-    }.width('100%').padding(6).attributeModifier(new Glass(r.p, 22))
   }
 
   build() {
