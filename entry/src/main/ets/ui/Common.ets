@@ -278,16 +278,29 @@ export struct Tile {
 
   build() {
     Column() {
-      Stack({ alignContent: Alignment.BottomEnd }) {
+      Stack({ alignContent: Alignment.Bottom }) {
         Cover({ book: this.book }).width(this.side).height(this.side)
-        if (this.book.card?.completed || active(this.book)) {
-          Stack() {
-            glyph({ icon: active(this.book) ? $r('app.media.ic_graphic_eq') : $r('app.media.ic_check'), color: '#FFFFFF', size: 17 })
-          }.width(26).height(26).backgroundColor('#9E000000').borderRadius(14).margin(6)
-        }
-        if (bookPosition(this.book) > 0 && this.book.duration_ms) {
-          Row().height(3).width(Math.min(1, bookPosition(this.book) / this.book.duration_ms!) * this.side)
-            .backgroundColor(r.p.primary).align(Alignment.BottomStart)
+        Row() {
+          if (this.book.card?.completed || r.playableCopy(this.book)) {
+            Stack() {
+              glyph({ icon: this.book.card?.completed ? $r('app.media.ic_check') : $r('app.media.ic_offline_pin_filled'),
+                color: '#FFFFFF', size: 16 })
+            }.width(23).height(23).backgroundColor('#8C000000').borderRadius(13)
+              .accessibilityText(this.book.card?.completed ? '已听完' : '可离线收听')
+          }
+          Blank()
+          if (active(this.book)) {
+            Stack() {
+              glyph({ icon: $r('app.media.ic_graphic_eq'), color: r.p.onPrimary, size: 18 })
+            }.width(28).height(28).backgroundColor(r.p.primary).borderRadius(14).accessibilityText('正在播放')
+          }
+        }.width('100%').padding(6).alignItems(VerticalAlign.Bottom)
+        if (bookPosition(this.book) > 0 && this.book.duration_ms && !this.book.card?.completed) {
+          Row() {
+            Row().height(3).width(Math.min(1, bookPosition(this.book) / this.book.duration_ms!) * (this.side - 18))
+              .borderRadius(2).backgroundColor('#FFFFFF')
+          }.height(3).width(this.side - 18).backgroundColor('#5C000000').borderRadius(2).margin({ bottom: 3 })
+            .accessibilityText('已听 ' + percent(bookPosition(this.book), this.book.duration_ms!))
         }
       }.width(this.side).height(this.side).borderRadius(11).clip(true)
       Text(this.book.title).fontColor(r.p.ink).fontWeight(600).fontSize(14)

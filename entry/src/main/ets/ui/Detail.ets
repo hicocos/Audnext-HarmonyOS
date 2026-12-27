@@ -244,8 +244,10 @@ export struct DetailPage {
   stats($$: StatsArgs) {
     Row({ space: r.width < 360 ? 3 : 8 }) {
       Column({ space: 4 }) {
-        Text('全 ' + $$.time.sections.length + ' 章  ·  ' + clock($$.time.data.duration_ms))
-          .fontColor(r.p.ink).fontSize(r.width < 360 ? 13 : 14).fontWeight(600).maxLines(2)
+        Text('全 ' + $$.time.sections.length + ' 章 · ' + clock($$.time.data.duration_ms))
+          .fontColor(r.p.ink).fontSize(r.width < 360 ? 13 : 14).fontWeight(600)
+          .minFontSize(12).maxFontSize(14).maxLines(r.width < 350 || r.prefs.font > 110 ? 2 : 1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
         if (this.current() > 0) {
           Text(($$.time.index(this.current()) >= 0 ? '听至第 ' + ($$.time.index(this.current()) + 1) + ' 章  ·  ' : '听至 ') +
             clock(this.current())).fontSize(13).fontColor(r.p.muted)

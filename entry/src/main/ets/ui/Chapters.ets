@@ -2,7 +2,7 @@ import { Book, Bookmark, Chapter } from '../core/Models';
 import { BookClock, clock } from '../core/Timeline';
 import { r } from '../model/Reader';
 import { action, alpha, Glass, glyph } from './Theme';
-import { hint } from './Common';
+import { hint, link, navRow } from './Common';
 
 export class IndexSource implements IDataSource {
   indices: number[] = [];
@@ -35,6 +35,7 @@ export struct Chapters {
   @Local onlyMarked: boolean = false;
   @Local count: number = 0;
   @Local grouped: boolean = false;
+  @Local jumpText: string = '';
   @Local markers: Map<number, string> = new Map();
   private source: IndexSource = new IndexSource();
   private scroller: Scroller = new Scroller();
@@ -73,6 +74,8 @@ export struct Chapters {
   }
 
   private locate(i: number): void {
+    if (!Number.isInteger(i) || i < 0 || i >= this.time.sections.length) return;
+    this.jumpText = '';
     this.query = '';
     this.searching = false;
     this.onlyMarked = false;
@@ -87,8 +90,18 @@ export struct Chapters {
 
   private groups(): number[] {
     const items: number[] = [];
-    for (let i = 0; i < this.time.sections.length; i += 50) items.push(i);
+    for (let i = 0; i < this.time.sections.length; i += 40) items.push(i);
     return items;
+  }
+
+  private jump(): void {
+    const index = Number(this.jumpText) - 1;
+    if (!Number.isInteger(index) || index < 0 || index >= this.time.sections.length) {
+      r.message('请输入 1 至 ' + this.time.sections.length + ' 之间的章号');
+      return;
+    }
+    this.getUIContext().getFocusController().clearFocus();
+    this.locate(index);
   }
 
   private current(i: number): boolean {
@@ -108,7 +121,11 @@ export struct Chapters {
           else { this.query = ''; this.filterRows(); }
         } })
         action({ icon: this.reverse ? $r('app.media.ic_north') : $r('app.media.ic_south'), label: '切换章节顺序', color: r.p.ink,
-          tap: () => { this.reverse = !this.reverse; this.filterRows(); this.scroller.scrollToIndex(0); } })
+          tap: () => {
+            this.reverse = !this.reverse;
+            this.filterRows();
+            if (!this.grouped && this.count) this.scroller.scrollToIndex(0);
+          } })
         if (this.markers.size) {
           action({ icon: this.onlyMarked ? $r('app.media.ic_bookmark_filled') : $r('app.media.ic_bookmark'),
             label: '只看有书签的章节', color: this.onlyMarked ? r.p.primary : r.p.ink, tap: () => {
@@ -116,10 +133,11 @@ export struct Chapters {
               this.filterRows();
             }, size: 20 })
         }
-        if (this.time.sections.length > 50) {
+        if (this.time.sections.length > 40) {
           action({ icon: $r('app.media.ic_grid_view'), label: '快速跳章', color: r.p.ink, tap: () => {
             this.grouped = !this.grouped;
             this.searching = false;
+            this.jumpText = '';
             if (this.grouped) this.reveal();
           } })
         }
@@ -181,11 +199,19 @@ export struct Chapters {
     Column() {
       this.toolbar()
       if (this.grouped) {
+        Row({ space: 8 }) {
+          TextInput({ text: this.jumpText, placeholder: '输入章号，1–' + this.time.sections.length })
+            .type(InputType.Number).maxLength(8).height(46).fontSize(15).fontColor(r.p.ink).placeholderColor(r.p.muted)
+            .backgroundColor(r.p.light).layoutWeight(1).enterKeyType(EnterKeyType.Go)
+            .onChange((value: string) => { this.jumpText = value; }).onSubmit(() => this.jump())
+          link({ label: '跳转', tap: () => this.jump() })
+        }.width('100%').margin({ top: 9, bottom: 4 })
         List() {
           ForEach(this.groups(), (index: number) => {
             ListItem() {
-              Text('第 ' + (index + 1) + ' – ' + Math.min(index + 50, this.time.sections.length) + ' 章')
-                .fontSize(16).fontColor(r.p.ink).height(51).width('100%').onClick(() => this.locate(index))
+              navRow({ icon: $r('app.media.ic_format_list_numbered'),
+                name: '第 ' + (index + 1) + ' 至 ' + Math.min(index + 40, this.time.sections.length) + ' 章',
+                tap: () => this.locate(this.reverse ? Math.min(index + 39, this.time.sections.length - 1) : index) })
             }
           }, (i: number) => String(i))
         }.width('100%').layoutWeight(1).divider({ strokeWidth: 0.6, color: r.p.hairline })
