@@ -1,7 +1,9 @@
 import { Book, Point } from './Models';
+import { Listening } from './Library';
 
 export interface Heard {
   day: string;
+  books?: number;
   ms: number;
 }
 
@@ -128,4 +130,21 @@ export function dateBefore(today: string, count: number): string {
   const d = localDate(today);
   d.setDate(d.getDate() - count);
   return dateKey(d);
+}
+
+// The station knows its current calendar date. Bucket labels may omit the
+// year, and using 24-hour millisecond steps would shift DST transitions.
+export function dailyWindow(data: Listening, today: string, zone: string, days: number): Heard[] {
+  if (![7, 30].includes(days) || (data.days !== undefined && data.days !== days) || !Array.isArray(data.series) ||
+    data.series.length !== days || (data.time_zone !== undefined && data.time_zone !== zone)) {
+    throw new Error('站点返回的统计周期或时区不匹配');
+  }
+  const first = data.start_date ?? dateBefore(today, days - 1);
+  return data.series.map((row, i) => {
+    if (!Number.isSafeInteger(row.listened_ms) || row.listened_ms < 0 ||
+      (row.books !== undefined && (!Number.isSafeInteger(row.books) || row.books < 0))) {
+      throw new Error('站点返回的收听足迹不完整');
+    }
+    return { day: dateBefore(first, -i), ms: row.listened_ms, books: row.books ?? 0 };
+  });
 }

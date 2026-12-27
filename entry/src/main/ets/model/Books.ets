@@ -1,7 +1,7 @@
 import { i18n } from '@kit.LocalizationKit';
 import { Discovery } from '../core/Discovery';
 import { HomeCache } from '../core/HomeCache';
-import { dateKey } from '../core/History';
+import { dailyWindow, dateKey } from '../core/History';
 import { Listening } from '../core/Library';
 import { SubtitleStore } from '../core/TimedText';
 import { Book, Bookmark, Collection, Entry, Home, Library, Page, Profile, entryBook } from '../core/Models';
@@ -49,6 +49,7 @@ export class Books {
   @Trace dailyGoal: number = 0;
   @Trace todayMs: number = 0;
   @Trace todayLocal: boolean = true;
+  private summaryDay = '';
   @Trace conflicts: number = 0;
   @Trace subtitleLines: number = 0;
   @Trace unheard: boolean = true;
@@ -141,16 +142,17 @@ export class Books {
     this.readingToday = true;
     this.lastSummary = Date.now();
     const day = dateKey(new Date());
+    const zone = timeZone();
     const local = this.journal.dayTotal(day);
     if (this.todayLocal) this.todayMs = local;
     try {
       if (!this.online()) throw new NetworkError();
-      const data = await this.api.get<Listening>('me/listening' + params({ days: '7', time_zone: timeZone() }));
-      const today = data.series[data.series.length - 1]?.listened_ms;
-      if (!Number.isSafeInteger(today) || today < 0 || data.series.length !== 7) throw new Error('统计周期无效');
-      this.todayMs = today;
+      const data = await this.api.get<Listening>('me/listening' + params({ days: '7', time_zone: zone }));
+      this.todayMs = dailyWindow(data, day, zone, 7)[6].ms;
+      this.summaryDay = day + '/' + zone;
       this.todayLocal = false;
-    } catch {
+    } catch (e) {
+      if (!this.todayLocal && this.online() && unavailable(e as Error) && this.summaryDay === day + '/' + zone) return;
       this.todayMs = local;
       this.todayLocal = true;
     } finally {

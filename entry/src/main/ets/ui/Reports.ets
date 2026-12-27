@@ -1,7 +1,9 @@
 import { timeZone } from '../model/Books';
-import { calendar, DailyBook, dateBefore, dateKey, elapsed, Heard, localDate, pad } from '../core/History';
+import { calendar, DailyBook, dailyWindow, dateBefore, dateKey, elapsed, Heard, localDate, pad } from '../core/History';
 import { Listening, ListeningRow, params } from '../core/Library';
 import { ApiError, explain } from '../core/Site';
+import { unavailable } from '../core/Orders';
+import { SleepHistory } from './Sleep';
 import { clock } from '../core/Timeline';
 import { r, Route } from '../model/Reader';
 import { action, alpha, caption, Glass } from './Theme';
@@ -28,9 +30,10 @@ function localStats(days: number, today: string): Listening {
     const amount = values.get(key) ?? 0;
     total += amount;
     previous += values.get(dateBefore(today, i + days)) ?? 0;
-    series.push({ listened_ms: amount, label: key.slice(5).replace('-', '/') });
+    const rows = amount ? journal.day(key) : [];
+    series.push({ listened_ms: amount, books: rows.length, label: key.slice(5).replace('-', '/') });
     if (amount) {
-      for (const item of journal.day(key)) {
+      for (const item of rows) {
         const id = item.book.item_id;
         books.set(id, { title: item.book.title, item_id: id, listened_ms: (books.get(id)?.listened_ms ?? 0) + item.ms });
       }
@@ -53,6 +56,9 @@ export struct ReportsPage {
   @Local today: string = dateKey(new Date());
   @Local picked: string = dateKey(new Date());
   @Local current: string = dateKey(new Date());
+  @Local earliest: string = dateKey(new Date());
+  private synced?: Listening;
+  private period = '';
   @Local details: DailyBook[] = [];
   @Local local: boolean = false;
   @Local busy: boolean = false;
@@ -83,7 +89,10 @@ export struct ReportsPage {
     this.ticket++;
   }
 
-  @Monitor('signal')
+  @Computed
+  get reportKey(): string { return r.foregroundId + '/' + r.connected; }
+
+  @Monitor('signal', 'reportKey')
   changed(): void {
     if (!this.busy && !r.panel && this.route.key === r.routes[r.routes.length - 1]?.key) this.load();
   }
@@ -99,61 +108,64 @@ export struct ReportsPage {
     this.issue = '';
     this.busy = true;
     const current = dateKey(new Date());
-    if (this.today !== current) {
-      if (this.picked === this.today) this.picked = current;
-      if (this.current === this.today) this.current = current;
-      this.today = current;
-    }
+    const zone = timeZone();
+    const period = [current, zone, this.range].join('/');
     try {
       if (this.mode === 1 || !r.connected) {
-        this.stats = localStats(this.range, this.today);
+        this.stats = localStats(this.range, current);
         this.local = true;
         if (this.mode !== 1) this.issue = '网络未连接，当前显示本机记录';
       } else {
-        const data = await client.get<Listening>('me/listening' + params({ days: String(this.range), time_zone: timeZone() }));
+        const data = await client.get<Listening>('me/listening' + params({ days: String(this.range), time_zone: zone }));
         if (id !== this.ticket || client !== r.client) return;
         if (!data.totals || !data.previous || !Array.isArray(data.series) || !Array.isArray(data.top) ||
           (data.days && data.days !== this.range)) throw new Error('站点返回的统计周期不匹配');
+        if (this.range > 1) dailyWindow(data, current, zone, this.range);
         this.stats = data;
+        this.synced = data;
+        this.period = period;
         this.local = false;
       }
     } catch (e) {
       if (id !== this.ticket || client !== r.client) return;
       if (e instanceof ApiError && [401, 403].includes(e.status)) {
         this.stats = undefined;
+        this.synced = undefined;
         this.issue = explain(e);
-      } else {
+      } else if (this.synced && period === this.period && r.connected) {
+        this.stats = this.synced;
+        this.local = false;
+        this.issue = '刷新失败，显示上次同步的足迹';
+      } else if (unavailable(e as Error)) {
         this.local = true;
-        this.stats = localStats(this.range, this.today);
+        this.stats = localStats(this.range, current);
         this.issue = '站点暂时无法连接，当前显示本机记录';
+      } else {
+        this.stats = undefined;
+        this.issue = explain(e as Error);
       }
     } finally {
       if (id === this.ticket && r.client === client) {
         this.busy = false;
-        if (this.route.name !== 'stats') this.gather();
+        if (this.route.name !== 'stats' && this.stats) this.gather(this.stats, current, zone);
       }
     }
   }
 
-  private gather(): void {
-    const data = this.stats;
-    if (!data) return;
+  private gather(data: Listening, current: string, zone: string): void {
     const dates = new Map<string, number>();
-    const rows: Heard[] = [];
-    const first = data.start_date || dateBefore(this.today, data.series.length - 1);
-    try {
-      data.series.forEach((row: ListeningRow, i: number) => {
-        const day = dateBefore(first, -i);
-        dates.set(day, row.listened_ms);
-        rows.push({ day: day, ms: row.listened_ms });
-      });
-    } catch {
-      this.issue = '统计日期无效，请检查站点和本机时区';
-      this.stats = undefined;
-      return;
-    }
+    const rows = dailyWindow(data, current, zone, this.range);
+    const last = rows[rows.length - 1].day;
+    if (this.current === this.today) this.current = last;
+    if (this.picked === this.today || this.picked > last || this.picked < rows[rows.length - 7].day) this.picked = last;
+    this.today = last;
+    this.earliest = this.local ? last : rows[0].day;
+    for (const row of rows) dates.set(row.day, row.ms);
     if (this.local) {
-      for (const row of r.journal!.days()) dates.set(row.day, row.ms);
+      for (const row of r.journal!.days()) {
+        dates.set(row.day, row.ms);
+        if (row.day < this.earliest) this.earliest = row.day;
+      }
     }
     this.ms = dates;
     this.days = rows;
@@ -161,8 +173,28 @@ export struct ReportsPage {
   }
 
   private selectDay(key: string): void {
-    this.current = key;
-    this.details = r.journal!.day(key);
+    const first = this.local ? this.earliest.slice(0, 7) + '-01' : this.earliest;
+    this.current = key > this.today ? this.today : key < first ? first : key;
+    this.details = this.local ? r.journal!.day(this.current) : [];
+  }
+
+  @Computed
+  get count(): number {
+    return this.local ? this.details.length : this.days.find((row: Heard) => row.day === this.current)?.books ?? 0;
+  }
+
+  @Computed
+  get monthSummary(): string {
+    const month = this.current.slice(0, 7);
+    let ms = 0;
+    let days = 0;
+    this.ms.forEach((heard: number, day: string) => {
+      if (day.startsWith(month) && heard > 0) {
+        days++;
+        ms += heard;
+      }
+    });
+    return '本月 ' + days + ' 天 · ' + elapsed(ms);
   }
 
   private clearListening(): void {
@@ -259,8 +291,13 @@ export struct ReportsPage {
           '还差 ' + elapsed(this.goal * 60000 - (this.ms.get(this.today) ?? 0)), color: r.p.word })
       }
     }.width('100%').padding(18).alignItems(HorizontalAlign.Start).attributeModifier(new Glass(r.p, 22, r.p.selected))
+    if (r.rememberSleep && r.sleepRecord) {
+      SleepHistory({ record: r.sleepRecord })
+    }
     section({ title: '近 7 天', label: '收听日历', more: () => r.go('calendar', this.picked) })
     Column({ space: 12 }) {
+      Text('共 ' + elapsed(this.week.reduce((sum: number, entry: Heard) => sum + entry.ms, 0)))
+        .fontSize(18).fontWeight(700).fontColor(r.p.ink).width('100%')
       Row({ space: 8 }) {
         ForEach(this.week, (entry: Heard) => {
           Column({ space: 7 }) {
@@ -268,9 +305,10 @@ export struct ReportsPage {
               Row().height(96).width(16).backgroundColor(alpha(r.p.primary, 0.09)).borderRadius(10)
               Row().width(16).height(Math.max(3, 96 * entry.ms / Math.max(1, this.goal * 60000,
                 this.week.reduce((max: number, v: Heard) => Math.max(max, v.ms), 1))))
-                .backgroundColor(entry.ms > 0 ? r.p.primary : r.p.hairline).borderRadius(10)
+                .backgroundColor(entry.ms === 0 ? r.p.hairline : this.picked === entry.day ? r.p.primary : alpha(r.p.primary, 0.38)).borderRadius(10)
             }.height(96)
-            Text(weeks[(localDate(entry.day).getDay() + 6) % 7]).fontSize(14).fontColor(r.p.muted)
+            Text(entry.day === this.today ? '今' : weeks[(localDate(entry.day).getDay() + 6) % 7]).fontSize(14)
+              .fontColor(this.picked === entry.day ? r.p.primary : r.p.muted)
           }.layoutWeight(1).padding({ top: 9, bottom: 9 }).borderRadius(16)
             .backgroundColor(this.picked === entry.day ? r.p.selected : Color.Transparent)
             .accessibilityText(dayLabel(entry.day) + ' 收听 ' + elapsed(entry.ms))
@@ -290,7 +328,7 @@ export struct ReportsPage {
       section({ title: '每日记录' })
       ForEach(this.days.slice().reverse().filter((d: Heard) => d.ms > 0), (d: Heard) => {
         navRow({ icon: $r('app.media.ic_calendar_month'), name: dayLabel(d.day),
-          detail: clock(d.ms), tap: () => r.go('calendar', d.day) })
+          detail: (d.books ?? 0) + ' 本 · ' + elapsed(d.ms), tap: () => r.go('calendar', d.day) })
       }, (d: Heard) => d.day + '/' + d.ms)
     }
   }
@@ -299,7 +337,7 @@ export struct ReportsPage {
     const d = localDate(this.current);
     const target = new Date(d.getFullYear(), d.getMonth() + offset, 1);
     const month = dateKey(target).slice(0, 7);
-    if (month > this.today.slice(0, 7)) return;
+    if (month > this.today.slice(0, 7) || month < this.earliest.slice(0, 7)) return;
     const length = new Date(target.getFullYear(), target.getMonth() + 1, 0).getDate();
     const key = month + '-' + pad(Math.min(d.getDate(), length));
     this.selectDay(key > this.today ? this.today : key);
@@ -319,7 +357,8 @@ export struct ReportsPage {
           alpha(r.p.primary, Math.min(0.25, (this.ms.get(day) ?? 0) / 14400000)))
         .opacity(day > this.today || (!this.local && !this.ms.has(day)) ? 0.33 : 1)
         .enabled(day <= this.today && (this.local || this.ms.has(day)))
-        .accessibilityText(dayLabel(day) + ' 收听 ' + elapsed(this.ms.get(day) ?? 0)).onClick(() => this.selectDay(day))
+        .accessibilityText(dayLabel(day) + (day > this.today || (!this.local && !this.ms.has(day)) ? ' 不在统计范围' :
+          this.ms.get(day) ? ' 收听 ' + elapsed(this.ms.get(day)!) : ' 没有记录')).onClick(() => this.selectDay(day))
     } else {
       Row().layoutWeight(1)
     }
@@ -329,7 +368,8 @@ export struct ReportsPage {
   monthGrid() {
     Column({ space: 9 }) {
       Row() {
-        action({ icon: $r('app.media.ic_chevron_left'), label: '上个月', color: r.p.ink,
+        action({ icon: $r('app.media.ic_chevron_left'), label: '上个月',
+          color: this.current.slice(0, 7) > this.earliest.slice(0, 7) ? r.p.ink : r.p.hairline,
           tap: () => this.move(-1) })
         Text(this.current.slice(0, 4) + ' 年 ' + Number(this.current.slice(5, 7)) + ' 月')
           .fontSize(18).fontColor(r.p.ink).fontWeight(600).layoutWeight(1).textAlign(TextAlign.Center)
@@ -348,17 +388,22 @@ export struct ReportsPage {
           }, (day: string, i: number) => day || 'space' + i)
         }.width('100%')
       }, (_d: string, week: number) => this.current.slice(0, 7) + '/' + week)
+      Divider().color(r.p.hairline)
+      caption({ text: this.monthSummary, color: r.p.muted })
     }.width('100%').padding(11).backgroundColor(r.p.card).borderRadius(21).margin({ top: 13 })
     if (!this.local) {
       Text('站点足迹显示近 30 天。更早的日期可切换至本机记录。').fontSize(13).fontColor(r.p.muted)
         .margin({ top: 11, bottom: 7 })
     }
-    section({ title: dayLabel(this.current) })
-    Row() {
-      Text(this.local ? '本机收听' : '站点收听').fontColor(r.p.muted).layoutWeight(1).fontSize(14)
-      Text(this.ms.has(this.current) || this.local ? elapsed(this.ms.get(this.current) ?? 0) : '不在统计周期内')
-        .fontColor(r.p.primary).fontWeight(600).fontSize(16)
-    }.width('100%').padding(16).backgroundColor(r.p.card).borderRadius(18)
+    section({ title: this.current === this.today ? '今天听过' :
+      this.current === dateBefore(this.today, 1) ? '昨天听过' : dayLabel(this.current) + ' 听过' })
+    if (this.ms.get(this.current)) {
+      Text(this.count + ' 本 · 共 ' + elapsed(this.ms.get(this.current) ?? 0))
+        .fontColor(r.p.primary).fontWeight(600).fontSize(16).width('100%')
+        .padding(16).backgroundColor(r.p.card).borderRadius(18)
+    } else {
+      caption({ text: '这一天没有收听记录', color: r.p.muted })
+    }
     if (this.details.length) {
       section({ title: '本机收听详情' })
       ForEach(this.details, (v: DailyBook) => {
@@ -401,7 +446,7 @@ export struct ReportsPage {
                 this.load(true);
               } })
             } else if (this.route.name === 'calendar') {
-              Segments({ labels: ['站点足迹', '本机记录'], index: this.mode, choose: (i: number) => {
+              Segments({ labels: ['已同步', '本机记录'], index: this.mode, choose: (i: number) => {
                 this.mode = i;
                 this.load(true);
               } })
