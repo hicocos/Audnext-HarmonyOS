@@ -1,3 +1,6 @@
+import { i18n } from '@kit.LocalizationKit';
+import { dateKey } from '../core/History';
+import { Listening } from '../core/Library';
 import { SubtitleStore } from '../core/TimedText';
 import { Book, Bookmark, Collection, Entry, Home, Library, Page, Profile, entryBook } from '../core/Models';
 import { collectionBody, collectionPath, discover, favorites, Inbox, isFavorite, libraries, params,
@@ -9,6 +12,14 @@ import { Notes } from '../core/Notes';
 import { NativeServices } from '../platform/Database';
 import { randomId } from '../platform/Network';
 
+export function timeZone(): string {
+  try {
+    return i18n.getTimeZone().getID() || 'UTC';
+  } catch {
+    return 'UTC';
+  }
+}
+
 @ObservedV2
 export class Books {
   @Trace home?: Home;
@@ -16,6 +27,11 @@ export class Books {
   @Trace favoriteBooks: Book[] = [];
   @Trace collections: Collection[] = [];
   @Trace history: Resume[] = [];
+  @Trace dailyGoal: number = 0;
+  @Trace todayMs: number = 0;
+  @Trace todayLocal: boolean = true;
+  @Trace conflicts: number = 0;
+  @Trace subtitleLines: number = 0;
   @Trace unheard: boolean = true;
   @Trace picks: Book[] = [];
   @Trace libraries: Library[] = [];
@@ -41,6 +57,8 @@ export class Books {
   private profile: Profile;
   private noticeId: number = 0;
   private listId: number = 0;
+  private readingToday = false;
+  private lastSummary = 0;
   private homeId: number = 0;
   private discoverId: number = 0;
   private shelfId: number = 0;
@@ -48,6 +66,7 @@ export class Books {
   constructor(client: Client, profile: Profile, db: Store, journal: Journal) {
     this.api = client;
     this.subtitles = new SubtitleStore(client.owner, db);
+    this.subtitleLines = this.subtitles.total();
     this.notes = new Notes(client, db, new NativeServices());
     this.notes.onChange = () => { this.marksSignal++; };
     this.db = db;
@@ -55,6 +74,7 @@ export class Books {
     this.announcement = profile.site.announcement?.trim() ?? '';
     this.read = db.read<string>(client.owner, 'prefs', 'readAnnouncement') ?? '';
     this.journal = journal;
+    this.dailyGoal = db.read<number>(client.owner, 'prefs', 'daily') ?? 0;
     this.history = journal.history();
     this.library = db.read<string>(client.owner, 'prefs', 'library') ?? '';
   }
@@ -62,6 +82,38 @@ export class Books {
   updateProfile(profile: Profile): void {
     this.profile = profile;
     this.announcement = profile.site.announcement?.trim() ?? '';
+  }
+
+  setGoal(minutes: number): void {
+    this.db.write(this.api.owner, 'prefs', 'daily', minutes);
+    this.dailyGoal = minutes;
+    this.refreshToday(true);
+  }
+
+  removeSubtitles(key?: string): void {
+    this.subtitles.clear(key);
+    this.subtitleLines = this.subtitles.total();
+  }
+
+  async refreshToday(force: boolean = false): Promise<void> {
+    if (!this.dailyGoal || this.readingToday || (!force && Date.now() - this.lastSummary < 60000)) return;
+    this.readingToday = true;
+    this.lastSummary = Date.now();
+    const day = dateKey(new Date());
+    const local = this.journal.dayTotal(day);
+    if (this.todayLocal) this.todayMs = local;
+    try {
+      const data = await this.api.get<Listening>('me/listening' + params({ days: '7', time_zone: timeZone() }));
+      const today = data.series[data.series.length - 1]?.listened_ms;
+      if (!Number.isSafeInteger(today) || today < 0 || data.series.length !== 7) throw new Error('统计周期无效');
+      this.todayMs = today;
+      this.todayLocal = false;
+    } catch {
+      this.todayMs = local;
+      this.todayLocal = true;
+    } finally {
+      this.readingToday = false;
+    }
   }
 
   markAnnouncement(): void {
@@ -102,6 +154,7 @@ export class Books {
 
   async refreshHome(): Promise<void> {
     const id = ++this.homeId;
+    this.refreshToday(true);
     this.history = this.journal.history();
     this.busy = true;
     this.error = '';

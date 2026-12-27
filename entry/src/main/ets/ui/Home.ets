@@ -1,9 +1,11 @@
 import { Download, validCopy } from '../core/Downloads';
+import { elapsed } from '../core/History';
 import { Book, people } from '../core/Models';
 import { clock, percent } from '../core/Timeline';
 import { Books } from '../model/Books';
 import { r } from '../model/Reader';
 import { action, alpha, caption, Glass, glyph, logo, pill } from './Theme';
+import { homeActions } from './HomeActions';
 import { Cover } from './Cover';
 import { active, bookPosition, BookRow, failure, hint, loading, progressLine, reach, section, strip } from './Common';
 
@@ -22,6 +24,31 @@ interface CountArgs {
 export struct HomePage {
   @Param @Require data: Books;
   @Local pulling: boolean = false;
+
+  aboutToAppear(): void {
+    this.data.refreshToday();
+  }
+
+  @Builder
+  summary() {
+    Row({ space: 13 }) {
+      Stack() {
+        Progress({ value: this.data.todayMs, total: this.data.dailyGoal * 60000, type: ProgressType.Ring })
+          .width(49).height(49).color(r.p.primary).backgroundColor(r.p.selected).style({ strokeWidth: 4 })
+        glyph({ icon: this.data.todayMs >= this.data.dailyGoal * 60000 ? $r('app.media.ic_check') :
+          $r('app.media.ic_headphones'), color: r.p.primary })
+      }
+      Column({ space: 3 }) {
+        Text((this.data.todayLocal ? '今日收听 · 本机  ' : '今日收听  ') + elapsed(this.data.todayMs))
+          .fontSize(16).fontColor(r.p.ink).fontWeight(600)
+        caption({ text: this.data.todayMs >= this.data.dailyGoal * 60000 ? '已达成 ' + this.data.dailyGoal + ' 分钟目标' :
+          '距离 ' + this.data.dailyGoal + ' 分钟目标还差 ' + elapsed(this.data.dailyGoal * 60000 - this.data.todayMs),
+          color: r.p.muted, size: 13 })
+      }.layoutWeight(1).alignItems(HorizontalAlign.Start)
+      glyph({ icon: $r('app.media.ic_chevron_right'), color: r.p.muted, size: 19 })
+    }.width('100%').padding(16).backgroundColor(r.p.card).borderRadius(21).margin({ top: 14, bottom: 5 })
+      .accessibilityGroup(true).onClick(() => r.go('journal'))
+  }
 
   private candidates(): Book[] {
     const list = !r.connected ? r.copies.filter((v: Download) => validCopy(v)).map((v: Download) => v.item) :
@@ -117,16 +144,6 @@ export struct HomePage {
   }
 
   @Builder
-  shortcut(label: string, icon: Resource, tap: () => void) {
-    Column({ space: 7 }) {
-      Stack() {
-        glyph({ icon: icon, color: r.p.primary, size: 24 })
-      }.width(47).height(47).attributeModifier(new Glass(r.p, 24, r.p.glass ? '' : r.p.selected))
-      Text(label).fontSize(13).fontWeight(FontWeight.Medium).fontColor(r.p.ink).lineHeight(21)
-    }.layoutWeight(1).padding({ top: 5, bottom: 5 }).accessibilityGroup(true).onClick(tap)
-  }
-
-  @Builder
   count($$: CountArgs) {
     Column({ space: 2 }) {
       Text(String($$.value)).fontSize(20).fontWeight(FontWeight.Bold).fontColor(r.p.ink)
@@ -137,6 +154,17 @@ export struct HomePage {
   @Builder
   content() {
     Column() {
+      if (this.data.conflicts) {
+        Row({ space: 12 }) {
+          glyph({ icon: $r('app.media.ic_sync_problem'), color: r.p.primary })
+          Column({ space: 3 }) {
+            Text('有 ' + this.data.conflicts + ' 处进度冲突').fontSize(16).fontColor(r.p.ink).fontWeight(600)
+            caption({ text: '选择本机或服务器位置后继续同步', color: r.p.muted })
+          }.alignItems(HorizontalAlign.Start).layoutWeight(1)
+          glyph({ icon: $r('app.media.ic_chevron_right'), color: r.p.muted, size: 19 })
+        }.width('100%').padding(13).backgroundColor(r.p.selected).borderRadius(19).margin({ bottom: 10 })
+          .accessibilityGroup(true).onClick(() => r.go('sync'))
+      }
       if (this.candidates().length) {
         this.banner({ book: this.candidates()[0], resume: true })
       } else if (this.data.busy && !this.data.home) {
@@ -144,12 +172,8 @@ export struct HomePage {
       } else if (this.data.home?.recently_added?.length) {
         this.banner({ book: this.data.home!.recently_added[0], resume: false })
       }
-      Row() {
-        this.shortcut('收藏', $r('app.media.ic_favorite'), () => r.select(3, 1))
-        this.shortcut('书单', $r('app.media.ic_queue_music'), () => r.select(3, 2))
-        this.shortcut('书签', $r('app.media.ic_bookmarks'), () => r.go('marks'))
-        this.shortcut('历史', $r('app.media.ic_history'), () => r.go('history'))
-      }.width('100%').padding({ top: 15, left: 9, right: 9, bottom: 4 })
+      homeActions()
+      if (this.data.dailyGoal) { this.summary() }
       if (r.copies.length && (!r.connected || this.data.error)) {
         Row({ space: 9 }) {
           glyph({ icon: $r('app.media.ic_offline_pin'), color: r.p.primary })

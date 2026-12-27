@@ -1,7 +1,7 @@
 import { Book, Bookmark, Point } from '../core/Models';
 import { asMark, Comparison, dirty, Note } from '../core/Notes';
 import { bookmarkText, clock } from '../core/Timeline';
-import { explain, safeId } from '../core/Site';
+import { ApiError, explain, NetworkError, safeId } from '../core/Site';
 import { Books } from '../model/Books';
 import { r, Route } from '../model/Reader';
 import { exportText } from '../platform/Documents';
@@ -90,7 +90,18 @@ export struct BookmarksPage {
   }
 
   private async play(note: Note): Promise<void> {
-    const value = await r.client!.get<Book>('items/' + safeId(note.item.item_id));
+    const client = r.client!;
+    let value: Book;
+    try {
+      if (!r.connected) throw new NetworkError();
+      value = await client.get<Book>('items/' + safeId(note.item.item_id));
+    } catch (e) {
+      if (r.client !== client) return;
+      if (!(e instanceof NetworkError || e instanceof ApiError && e.status >= 500)) throw e as Error;
+      const cached = r.downloads?.cached(note.item.item_id);
+      if (!cached) throw e as Error;
+      value = cached;
+    }
     if (this.data !== r.books || r.routes[r.routes.length - 1]?.key !== this.route.key) return;
     if (value.item_id !== note.item.item_id || value.media_version_id !== note.position.media_version_id) {
       throw new Error('这枚书签属于旧版音频，请打开书籍确认');

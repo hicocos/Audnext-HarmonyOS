@@ -172,3 +172,19 @@ test('switching accounts keeps newly rotated credentials but rejects data from t
   assert.equal(values.get(client.owner).access,'access-b')
   assert.equal(requests.length,2)
 })
+
+test('cancelling a request releases its caller even if a native operation never resolves', async () => {
+  const { Cancellation, Cancelled } = require('../.cache/tests/Cancel')
+  const signal = new Cancellation()
+  let stopped = 0
+  const { client } = fixture(req => {
+    req.signal.listen(() => { stopped++ })
+    return new Promise(() => {})
+  })
+  const pending = client.get('items/long', signal)
+  signal.cancel()
+  signal.cancel()
+  await assert.rejects(pending, Cancelled)
+  assert.equal(stopped, 1)
+  await assert.rejects(client.get('items/long', signal), Cancelled)
+})

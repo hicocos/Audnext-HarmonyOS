@@ -1,7 +1,8 @@
+import { Cancellation } from './Cancel';
 import { Downloads, OfflineCopy } from './Downloads';
 import { Book, Chapter, MediaResource, Playback, Session, Site } from './Models';
 import { ApiError, explain, NetworkError, safeId } from './Site';
-import { canPrefetch, Format, introTarget, MediaWindow, mediaWindow, PlaybackApi, SkipSettings, skipTarget } from './Playback';
+import { canPrefetch, Format, introTarget, MediaWindow, mediaWindow, PlaybackApi, SkipSettings, skipTarget, validSkip } from './Playback';
 import { Services } from './Store';
 import { Recorder, SyncEngine } from './Sync';
 import { BookClock, clamp } from './Timeline';
@@ -21,7 +22,9 @@ export interface AudioOutput {
   pause(): Promise<void>;
   seek(offset: number): Promise<void>;
   speed(rate: number): void;
+  gain?(scale: number): void;
   buffered(): boolean;
+  cancelPending?(): void;
   release(): Promise<void>;
   now(): number;
 }
@@ -35,6 +38,7 @@ export interface NowPlaying {
   duration: number;
   speed: number;
   playing: boolean;
+  requested: boolean;
   loading: boolean;
   message: string;
   error: string;
@@ -50,7 +54,7 @@ export interface NowPlaying {
 
 export function emptyPlayer(): NowPlaying {
   return {
-    index: -1, total: 0, position: 0, duration: 0, speed: 1, playing: false, loading: false,
+    index: -1, total: 0, position: 0, duration: 0, speed: 1, playing: false, requested: false, loading: false,
     message: '', error: '', timerAt: 0, timerEnd: 0, repeatA: -1, repeatB: -1, repeatPass: 0, repeatCount: 0, mode: '', localOnly: false
   };
 }
@@ -92,12 +96,17 @@ export class Player {
   private active?: Active;
   private waiting?: Queued;
   private generation = 0;
+  private signal = new Cancellation();
   private outputId = 0;
   private wants = false;
   private focusResume = false;
   private interrupted = false;
   private buffering = false;
   private seeking = false;
+  private requestedSeek?: number;
+  private movingTo?: number;
+  private pausedSince?: number;
+  private gain = 1;
   private ready = false;
   private nextFlush = 0;
   private renewing = false;
@@ -113,6 +122,9 @@ export class Player {
   downloads?: Downloads;
   backSeconds = 15;
   forwardSeconds = 15;
+  rewindSeconds = 0;
+  fadeSeconds = 0;
+  finishTimerChapter = false;
   onChange?: (value: NowPlaying) => void;
   onMessage?: (message: string) => void;
   onFinished?: (book: Book) => void;
@@ -130,7 +142,7 @@ export class Player {
   }
 
   get clock(): BookClock | undefined { return this.active?.clock; }
-  get snapshot(): NowPlaying { return { ...this.now }; }
+  get snapshot(): NowPlaying { return { ...this.now, requested: this.wants }; }
   get skip(): SkipSettings | undefined { return this.active?.skip; }
   get lineup(): QueueItem[] { return this.queue.slice(); }
 
@@ -175,16 +187,27 @@ export class Player {
 
   private fail(error: Error): void {
     this.wants = false;
-    this.finishInterval('pause');
-    this.ready = false;
-    this.now.playing = false;
+    this.focusResume = false;
+    this.rememberPoint();
+    this.retire();
     this.now.loading = false;
     this.now.message = '';
     this.now.error = explain(error);
-    this.outputId++;
-    this.output.release().catch(() => {});
     this.emit();
-    this.flush();
+  }
+
+  private rememberPoint(): void {
+    if (this.desired && this.active?.book.item_id === this.desired.itemId && this.now.position < this.now.duration) {
+      this.desired = { ...this.desired, at: this.movingTo ?? this.now.position };
+    }
+  }
+
+  // Invalidate callbacks synchronously. The next command waits for the native decoder to be released,
+  // but never for a server close. The durable journal owns that retry.
+  private retire(): void {
+    this.supersede();
+    const retiring = this.detach().catch(() => this.onMessage?.('未能释放播放会话，下次启动时将重试'));
+    this.sequence = Promise.all([this.sequence, retiring]).then(() => {});
   }
 
   private finishInterval(action: string): void {
@@ -202,16 +225,27 @@ export class Player {
     this.buffering = false;
     this.ready = false;
     this.seeking = false;
+    this.requestedSeek = undefined;
+    this.movingTo = undefined;
+    this.pausedSince = undefined;
     this.now.playing = false;
     await this.output.release();
     if (old) {
-      if (!old.copy) await this.api.close(old.session);
+      if (!old.copy) await this.api.close(old.session, true);
       this.flush();
     }
   }
 
-  stop(): Promise<void> {
+  private supersede(): number {
     const id = ++this.generation;
+    this.signal.cancel();
+    this.signal = new Cancellation();
+    this.output.cancelPending?.();
+    return id;
+  }
+
+  stop(): Promise<void> {
+    const id = this.supersede();
     this.wants = false;
     this.focusResume = false;
     this.desired = undefined;
@@ -222,6 +256,7 @@ export class Player {
       await this.detach();
       this.now = emptyPlayer();
       this.now.speed = speed;
+      this.adjustGain();
       this.emit();
     });
   }
@@ -240,7 +275,7 @@ export class Player {
   }
 
   private openEntry(entry: QueueItem, start: boolean): Promise<void> {
-    const id = ++this.generation;
+    const id = this.supersede();
     this.wants = start;
     this.focusResume = false;
     this.desired = entry;
@@ -275,7 +310,7 @@ export class Player {
       }
       let book: Book;
       try {
-        book = await this.api.client.get<Book>('items/' + safeId(entry.itemId));
+        book = await this.api.client.get<Book>('items/' + safeId(entry.itemId), this.signal);
       } catch (e) {
         if (local && e instanceof NetworkError && entry.source !== 'online' && id === this.generation) {
           await this.openCopy(archive, entry, id);
@@ -290,13 +325,15 @@ export class Player {
       const track = entry.track ? book.timeline?.tracks.find(t => t.track_id === entry.track) : undefined;
       if (entry.track && (!track || entry.version !== book.media_version_id)) throw new Error('单集版本已变化，请重新选择');
       const previous = this.sync.journal.recent(entry.itemId);
-      let at = track?.offset_ms ?? entry.at;
+      let at = entry.at ?? track?.offset_ms;
       if (at === undefined && previous?.pending && previous.position.media_version_id === book.media_version_id) {
         at = previous.position.book_ms;
       }
-      const target = await this.api.create(book, this.site, this.output.formats(), this.preference, at);
+      const rules = this.fetchSkip(book.item_id, id);
+      const target = await this.api.create(book, this.site, this.output.formats(), this.preference, at, this.signal);
       if (id !== this.generation) {
-        await this.api.close(target.session);
+        await this.api.close(target.session, true);
+        this.flush();
         return;
       }
       const clock = new BookClock(target.timeline);
@@ -309,9 +346,11 @@ export class Player {
       this.renewAt = 0;
       this.reconnects = 0;
       this.position(target.position.book_ms);
-      this.loadSkip(active);
-      if (this.now.position === this.now.duration) {
-        await this.change(active, 0, id);
+      await this.loadSkip(active, rules);
+      if (id !== this.generation) return;
+      const start = this.startPoint(active, entry, this.now.position);
+      if (this.now.position !== start) {
+        await this.change(active, start, id);
       } else {
         await this.install(active, target, id);
       }
@@ -321,7 +360,7 @@ export class Player {
   private async openCopy(archive: Downloads, entry: QueueItem, id: number): Promise<void> {
     this.now.message = '正在核对离线许可';
     this.emit();
-    const copy = await archive.open(entry.itemId, this.site);
+    const copy = await this.signal.watch(archive.open(entry.itemId, this.site, this.signal));
     if (id !== this.generation) return;
     const book = copy.archive.book;
     const clock = new BookClock(copy.archive.manifest.timeline);
@@ -337,37 +376,57 @@ export class Player {
     this.now.book = book;
     this.now.mode = 'offline';
     this.now.localOnly = copy.localOnly;
-    const target = track?.offset_ms ?? entry.at ?? copy.resume;
-    const at = target >= clock.data.duration_ms ? 0 : Math.max(0, Math.floor(target));
+    active.skip = this.api.savedSkip(book.item_id);
+    if (archive.network() !== 'offline') this.fetchSkip(book.item_id, id);
+    const at = this.startPoint(active, entry, entry.at ?? track?.offset_ms ?? copy.resume);
     this.position(at);
     if (copy.session.start_position.book_ms !== at) this.record(() => active.recorder.seek(at, this.output.now()));
     if (copy.localOnly) this.onMessage?.('本次进度仅保留在本机，联网后请重新打开专辑');
-    if (archive.network() !== 'offline') this.loadSkip(active);
     await this.localWindow(active, at, id);
   }
 
   private async localWindow(active: Active, at: number, id: number): Promise<void> {
     this.now.message = '正在校验本机音频';
     this.emit();
-    const window = await this.downloads!.window(active.copy!, at);
+    const window = await this.signal.watch(this.downloads!.window(active.copy!, at));
     if (id !== this.generation || this.active !== active) return;
     active.window = window;
     await this.bind(active, window, id);
   }
 
-  private async loadSkip(active: Active): Promise<void> {
+  private startPoint(active: Active, entry: QueueItem, position: number): number {
+    const at = position >= active.clock.data.duration_ms ? 0 : Math.max(0, Math.floor(position));
+    if (entry.at !== undefined) return at;
+    const start = Math.max(0, at - (entry.track ? 0 : this.rewindSeconds * 1000));
+    if (!active.skip) return start;
+    if (entry.track && active.limit) {
+      const intro = start + active.skip.intro_seconds * 1000;
+      return intro < active.limit - active.skip.outro_seconds * 1000 ? intro : start;
+    }
+    return start === active.clock.chapter(start).start_ms ? introTarget(active.clock, start, active.skip) : start;
+  }
+
+  private async fetchSkip(item: string, id: number): Promise<void> {
     try {
-      const skip = await this.api.client.get<SkipSettings>('items/' + safeId(active.book.item_id) + '/skip-settings');
-      if (active === this.active && skip.item_id === active.book.item_id && !active.skip &&
-        skip.intro_seconds >= 0 && skip.intro_seconds <= 180 && skip.outro_seconds >= 0 && skip.outro_seconds <= 180) {
-        active.skip = skip;
-      }
+      const skip = await this.api.client.get<SkipSettings>('items/' + safeId(item) + '/skip-settings', this.signal);
+      if (id === this.generation && validSkip(skip, item)) this.updateSkip(skip);
     } catch {
       // Older sites don't have per-album skip settings.
     }
   }
 
+  private async loadSkip(active: Active, request: Promise<void>): Promise<void> {
+    active.skip = this.api.savedSkip(active.book.item_id);
+    if (!active.skip) {
+      // Optional settings must not hold playback behind a stalled endpoint.
+      await this.signal.watch(Promise.race([request, this.system.wait(350)]));
+    }
+  }
+
   updateSkip(settings: SkipSettings): void {
+    const previous = this.api.savedSkip(settings.item_id);
+    if (previous && previous.revision > settings.revision) return;
+    this.api.saveSkip(settings);
     if (this.active?.book.item_id === settings.item_id) this.active.skip = settings;
   }
 
@@ -381,7 +440,7 @@ export class Player {
         this.now.message = status;
         this.emit();
       }
-    });
+    }, this.signal);
     if (!current()) return;
     if (Date.parse(value.session.active_until) > Date.parse(active.session.active_until)) {
       active.session = value.session;
@@ -414,7 +473,7 @@ export class Player {
       if (this.mayTranscode(active, e as Error)) {
         const point = active.clock.point(this.now.position);
         active.forceTrack = point.track_id;
-        const fallback = await this.api.select(active.session, point, undefined, true);
+        const fallback = await this.api.select(active.session, point, undefined, true, this.signal);
         await this.install(active, fallback, id);
         return;
       }
@@ -425,7 +484,7 @@ export class Player {
     this.now.message = '';
     this.now.loading = false;
     this.now.error = '';
-    if (this.wants) await this.resumeReady(active);
+    if (this.wants && this.requestedSeek === undefined) await this.resumeReady(active);
     else this.emit();
   }
 
@@ -452,7 +511,7 @@ export class Player {
     this.emit();
     this.command(id, async () => {
       if (fallback) active.forceTrack = active.clock.track(this.now.position).track_id;
-      else await this.system.wait(800 * ++this.reconnects);
+      else await this.signal.watch(this.system.wait(800 * ++this.reconnects));
       if (id === this.generation) await this.change(active, this.now.position, id);
     });
   }
@@ -462,8 +521,10 @@ export class Player {
     if (active.copy && !this.downloads?.usable(active.book.item_id, active.session.media_version_id)) {
       throw new Error('离线许可已失效，请到下载中心重新验证');
     }
+    const id = this.generation;
+    this.adjustGain();
     await this.output.play();
-    if (active !== this.active || !this.wants) {
+    if (id !== this.generation || active !== this.active || !this.wants || !this.ready) {
       await this.output.pause();
       return;
     }
@@ -504,10 +565,15 @@ export class Player {
     this.interrupted = false;
     if (this.now.error || (!this.ready && !this.now.loading)) {
       if (!this.desired) return Promise.resolve();
-      const retry = { ...this.desired };
-      if (this.active && !retry.track && this.now.position < this.now.duration) retry.at = this.now.position;
-      return this.openEntry(retry, true);
+      if (this.now.message === '已听完') {
+        if (this.queue.length) return this.playQueue(this.queue, (this.queueIndex + 1) % this.queue.length);
+        return this.openEntry({ ...this.desired, at: 0 }, true);
+      }
+      return this.openEntry(this.desired, true);
     }
+    const rewind = this.pausedSince !== undefined && !this.wants && this.rewindSeconds > 0 &&
+      this.output.now() - this.pausedSince >= 30000;
+    this.pausedSince = undefined;
     this.wants = true;
     if (this.now.loading && !this.ready) return this.sequence;
     const id = this.generation;
@@ -516,22 +582,38 @@ export class Player {
       if (!active || this.now.playing) return;
       if (!active.copy && Date.parse(active.session.active_until) <= Date.now() + 15000) {
         try {
-          active.session = await this.api.renew(active.session);
+          active.session = await this.signal.watch(this.api.renew(active.session));
         } catch (e) {
           if (e instanceof ApiError && [404, 409, 410].includes(e.status)) {
-            if (this.desired) this.openEntry(this.desired, true);
+            if (this.desired && id === this.generation && this.wants) {
+              this.openEntry({ ...this.desired, at: this.now.position }, true);
+            }
             return;
           }
           throw e;
         }
       }
-      await this.resumeReady(active);
+      if (rewind && this.wants && id === this.generation && this.requestedSeek === undefined) {
+        const floor = active.limit ? active.clock.track(active.limit - 1).offset_ms : 0;
+        const start = Math.max(floor, this.now.repeatA, this.now.position - this.rewindSeconds * 1000);
+        if (start < this.now.position) await this.move(active, start, id);
+      }
+      if (id === this.generation && this.requestedSeek === undefined) await this.resumeReady(active);
     });
   }
 
   pause(): Promise<void> {
+    if (this.wants && this.ready && this.now.playing) this.pausedSince = this.output.now();
     this.wants = false;
     this.focusResume = false;
+    if (!this.ready && this.now.loading) {
+      this.rememberPoint();
+      this.retire();
+      this.now.loading = false;
+      this.now.message = '已暂停';
+      this.emit();
+      return this.sequence;
+    }
     const id = this.generation;
     return this.command(id, async () => {
       if (this.ready && this.now.playing) await this.output.pause();
@@ -555,13 +637,41 @@ export class Player {
       this.output.speed(rate);
     }
     this.now.speed = rate;
+    this.adjustGain();
     this.emit();
   }
 
   sleep(minutes: number, chapters: number = 0): void {
-    this.now.timerAt = minutes > 0 ? Date.now() + minutes * 60000 : 0;
-    this.now.timerEnd = chapters > 0 ? this.clock?.endAfter(this.now.position, chapters) ?? 0 : 0;
+    if (!Number.isInteger(minutes) || !Number.isInteger(chapters) || minutes < 0 || chapters < 0) return;
+    this.now.timerAt = minutes > 0 ? Date.now() + Math.min(minutes, 360) * 60000 : 0;
+    this.now.timerEnd = 0;
+    if (chapters > 0 && !minutes && this.clock) {
+      if (this.now.repeatA >= 0) this.repeat();
+      this.now.timerEnd = Math.min(this.active?.limit ?? this.now.duration,
+        this.clock.endAfter(this.now.position, Math.min(99, chapters)));
+    }
+    this.adjustGain();
     this.emit();
+  }
+
+  extendTimer(minutes: number): void {
+    if (this.now.timerAt && Number.isInteger(minutes) && minutes > 0) {
+      this.now.timerAt += minutes * 60000;
+    } else if (this.now.timerEnd && this.clock && this.now.timerEnd < this.now.duration) {
+      this.now.timerEnd = Math.min(this.active?.limit ?? this.now.duration, this.clock.endAfter(this.now.timerEnd, 1));
+    }
+    this.adjustGain();
+    this.emit();
+  }
+
+  private adjustGain(): void {
+    let remaining = Infinity;
+    if (this.now.timerAt && !this.finishTimerChapter) remaining = this.now.timerAt - Date.now();
+    if (this.now.timerEnd) remaining = (this.now.timerEnd - this.now.position) / this.now.speed;
+    const gain = this.fadeSeconds > 0 ? clamp(remaining / (1000 * this.fadeSeconds), 0, 1) : 1;
+    if (gain === this.gain) return;
+    this.gain = gain;
+    this.output.gain?.(gain);
   }
 
   repeat(a: number = -1, b: number = -1, count: number = 0): void {
@@ -587,7 +697,8 @@ export class Player {
   }
 
   jump(forward: boolean): Promise<void> {
-    return this.seek(this.now.position + 1000 * (forward ? this.forwardSeconds : -this.backSeconds));
+    const at = this.requestedSeek ?? this.movingTo ?? this.now.position;
+    return this.seek(at + 1000 * (forward ? this.forwardSeconds : -this.backSeconds));
   }
 
   chapter(next: boolean): Promise<void> {
@@ -606,32 +717,57 @@ export class Player {
 
   seek(request: number): Promise<void> {
     const active = this.active;
-    if (!active || !this.ready || this.seeking || !Number.isFinite(request)) return Promise.resolve();
+    if (!Number.isFinite(request) || !this.now.duration) return Promise.resolve();
     const at = clamp(Math.floor(request), 0, this.now.duration - 1);
+    this.pausedSince = undefined;
+    if (!active) {
+      if (this.desired && this.now.message === '已暂停') {
+        return this.openEntry({ ...this.desired, at }, false);
+      }
+      return Promise.resolve();
+    }
+    if (!this.ready && !this.now.loading) return Promise.resolve();
+    this.requestedSeek = at;
+    if (this.seeking) return this.sequence;
+    this.seeking = true;
+    const id = this.generation;
+    return this.command(id, async () => {
+      try {
+        while (this.requestedSeek !== undefined && id === this.generation && active === this.active) {
+          const destination = this.requestedSeek;
+          this.requestedSeek = undefined;
+          this.movingTo = destination;
+          await this.move(active, destination, id);
+          if (id === this.generation && this.wants && this.requestedSeek === undefined) await this.resumeReady(active);
+        }
+      } finally {
+        if (id === this.generation) {
+          this.movingTo = undefined;
+          this.seeking = false;
+        }
+      }
+    });
+  }
+
+  private async move(active: Active, at: number, id: number): Promise<void> {
     if (this.now.repeatB >= 0 && (at < this.now.repeatA || at >= this.now.repeatB)) this.repeat();
     if (active.limit && (at >= active.limit || at < active.clock.track(active.limit - 1).offset_ms)) {
       active.limit = undefined;
       this.queue = [];
       this.queueIndex = -1;
     }
-    const id = this.generation;
-    this.seeking = true;
-    return this.command(id, async () => {
-      try {
-        const window = active.window;
-        if (this.now.playing) this.record(() => active.recorder.cut(this.now.position, this.output.now()));
-        if (window && !this.waiting && at >= window.start && at < window.end && window.source.kind !== 'manifests') {
-          await this.output.seek(at - window.start);
-          this.record(() => active.recorder.seek(at, this.output.now()));
-          this.position(at);
-          this.emit();
-        } else {
-          await this.change(active, at, id);
-        }
-      } finally {
-        this.seeking = false;
-      }
-    });
+    const window = active.window;
+    if (this.ready && window && !this.waiting && at >= window.start && at < window.end && window.source.kind !== 'manifests') {
+      if (this.now.playing) this.record(() => active.recorder.cut(this.now.position, this.output.now()));
+      await this.output.seek(at - window.start);
+      if (id !== this.generation || active !== this.active) return;
+      this.record(() => active.recorder.seek(at, this.output.now()));
+      this.position(at);
+      this.adjustGain();
+      this.emit();
+    } else {
+      await this.change(active, at, id);
+    }
   }
 
   private async change(active: Active, at: number, id: number, natural: boolean = false): Promise<void> {
@@ -654,10 +790,10 @@ export class Player {
     if (active.forceTrack !== point.track_id) active.forceTrack = undefined;
     const queued = this.waiting;
     this.waiting = undefined;
-    let result = queued ? await queued.promise : undefined;
+    let result = queued ? await this.signal.watch(queued.promise) : undefined;
     if (id !== this.generation) return;
     if (result && (!natural || queued?.at !== at || queued.target !== active.window?.targetId)) result = undefined;
-    if (!result) result = await this.api.select(active.session, point, undefined, !!active.forceTrack);
+    if (!result) result = await this.api.select(active.session, point, undefined, !!active.forceTrack, this.signal);
     if (id !== this.generation) return;
     if (!natural || this.now.position !== at) this.record(() => active.recorder.seek(at, this.output.now()));
     this.position(at);
@@ -666,12 +802,16 @@ export class Player {
 
   private prefetch(active: Active, window: MediaWindow): void {
     if (active.copy || this.waiting || !this.wants || this.seeking || this.buffering || (active.limit && active.limit <= window.end) ||
+      (this.now.timerEnd > 0 && this.now.timerEnd <= window.end) || (this.now.repeatB > 0 && this.now.repeatB <= window.end) ||
+      (active.skip && (active.skip.intro_seconds || active.skip.outro_seconds) &&
+        active.clock.index(window.end - 1) !== active.clock.index(window.end)) ||
       !canPrefetch(active.session, window, this.now.position, this.now.speed, this.now.duration, this.output.buffered())) return;
     const at = window.end;
     const point = active.clock.point(at);
-    const current = (): boolean => this.active === active && active.window === window;
-    const promise = this.api.select(active.session, point, window.targetId, active.forceTrack === point.track_id)
-      .then(result => this.api.ready(result, current, () => {}))
+    const signal = this.signal;
+    const current = (): boolean => !signal.stopped && this.active === active && active.window === window;
+    const promise = this.api.select(active.session, point, window.targetId, active.forceTrack === point.track_id, signal)
+      .then(result => this.api.ready(result, current, () => {}, signal))
       .then(result => {
         mediaWindow(result, point, true);
         return current() ? result : undefined;
@@ -682,46 +822,79 @@ export class Player {
 
   private tick(active: Active, window: MediaWindow, offset: number): void {
     if (!this.ready || !this.now.playing || this.seeking || this.buffering || !Number.isFinite(offset)) return;
+    const previous = this.now.position;
     const at = clamp(window.start + Math.floor(offset), window.start, window.end);
-    if (at < this.now.position - 1000) return;
+    if (at < previous) return;
     const prior = this.now.index;
-    this.position(at);
+    const timedOut = this.now.timerEnd > 0 && at >= this.now.timerEnd;
+    this.position(timedOut ? Math.max(previous, this.now.timerEnd) : at);
     if (offset > window.offset + 5000) this.reconnects = 0;
-    this.record(() => active.recorder.tick(at, this.output.now()));
-    if (this.now.timerEnd > 0 && at >= this.now.timerEnd) {
-      this.sleep(0);
-      this.pause();
+    this.record(() => active.recorder.tick(this.now.position, this.output.now()));
+    this.adjustGain();
+    if (timedOut) {
+      this.completed(active, window, this.now.position);
+      return;
     } else if (this.now.repeatB > 0 && at >= this.now.repeatB && this.loopAgain()) {
       this.seek(this.now.repeatA);
     } else if (active.limit && at >= active.limit) {
       this.completed(active, window);
     } else if (active.skip && this.now.repeatA < 0 && at < window.end) {
-      const next = prior !== this.now.index ? introTarget(active.clock, at, active.skip) :
-        skipTarget(active.clock, at, active.skip);
-      if (next !== undefined && next > at && next < this.now.duration) this.seek(next);
+      const skip = active.skip;
+      const end = active.limit ?? active.clock.chapter(at).end_ms;
+      const threshold = end - skip.outro_seconds * 1000;
+      if (!active.limit && prior !== this.now.index) {
+        const intro = introTarget(active.clock, at, skip);
+        if (intro > at) this.seek(intro);
+      } else if (skip.outro_seconds && previous < threshold && at >= threshold) {
+        const track = active.clock.track(at);
+        const next = active.limit ?
+          (track.offset_ms + skip.intro_seconds * 1000 < threshold ? end : undefined) :
+          skipTarget(active.clock, at, skip);
+        if (next !== undefined && next > at) {
+          if (active.limit || end === this.now.duration || (this.now.timerEnd && this.now.timerEnd <= end)) {
+            // The skipped tail is a seek. It must never inflate the listen interval.
+            this.finishInterval('pause');
+            this.now.playing = false;
+            this.record(() => active.recorder.seek(end, this.output.now()));
+            this.completed(active, window, end);
+            return;
+          }
+          this.seek(next);
+        }
+      }
     }
     this.prefetch(active, window);
     this.emit();
   }
 
-  private completed(active: Active, window: MediaWindow): void {
+  private completed(active: Active, window: MediaWindow, boundary?: number): void {
     if (!this.ready || this.seeking || active.window !== window) return;
     this.ready = false;
     this.outputId++;
-    const end = Math.min(active.limit ?? window.end, window.end);
+    const end = boundary ?? Math.min(active.limit ?? window.end, window.end);
     this.position(end);
     this.finishInterval('pause');
     this.now.playing = false;
     const id = this.generation;
-    const stopHere = this.now.timerEnd > 0 && end >= this.now.timerEnd;
+    const expires = this.now.timerAt > 0 && Date.now() >= this.now.timerAt;
+    const inside = end < (active.limit ?? this.now.duration) && active.clock.index(end - 1) === active.clock.index(end);
+    const stopHere = (this.now.timerEnd > 0 && end >= this.now.timerEnd) ||
+      (expires && !(this.finishTimerChapter && inside));
+    if (expires && !stopHere) this.sleep(0, 1);
     if (stopHere) {
       this.wants = false;
       this.sleep(0);
     }
-    if (!stopHere && this.now.repeatB > 0 && end >= this.now.repeatB && this.loopAgain()) {
+    if (this.wants && !stopHere && this.now.repeatB > 0 && end >= this.now.repeatB && this.loopAgain()) {
       this.command(id, () => this.change(active, this.now.repeatA, id));
+    } else if (end < (active.limit ?? this.now.duration) && (stopHere || !this.wants)) {
+      this.rememberPoint();
+      this.retire();
+      this.now.message = '已暂停';
+      this.now.loading = false;
     } else if (end < (active.limit ?? this.now.duration)) {
-      const at = active.skip && !stopHere ? introTarget(active.clock, end, active.skip) : end;
+      const at = active.skip && !active.limit && this.now.repeatA < 0 && active.clock.chapter(end).start_ms === end ?
+        introTarget(active.clock, end, active.skip) : end;
       this.command(id, () => this.change(active, at, id, true));
     } else {
       if (!active.limit) this.onFinished?.(active.book);
@@ -745,10 +918,14 @@ export class Player {
   // Called by the ability's clock while the UI is hidden as well as while it is visible.
   pulse(): void {
     if (this.now.timerAt > 0 && Date.now() >= this.now.timerAt) {
-      this.sleep(0);
-      this.pause();
-      return;
+      if (this.finishTimerChapter && this.clock && this.now.playing) this.sleep(0, 1);
+      else {
+        this.pause();
+        this.sleep(0);
+        return;
+      }
     }
+    this.adjustGain();
     const active = this.active;
     if (!active) return;
     if (this.output.now() >= this.nextFlush) this.flush();

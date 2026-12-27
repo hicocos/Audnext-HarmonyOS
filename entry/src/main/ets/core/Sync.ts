@@ -172,6 +172,10 @@ export class Journal {
     return this.db.list<Heard>(this.owner, 'days');
   }
 
+  dayTotal(date: string): number {
+    return this.db.read<Heard>(this.owner, 'days', date)?.ms ?? 0;
+  }
+
   day(date: string): DailyBook[] {
     return this.db.list<DailyBook>(this.owner, 'day/' + date).sort((a, b) => b.at - a.at);
   }

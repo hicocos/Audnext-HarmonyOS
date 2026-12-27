@@ -2,9 +2,12 @@
   "name": "audnext-harmonyos",
   "private": true,
   "version": "0.0.1",
-  "engines": { "node": ">=18" },
+  "engines": {
+    "node": ">=18"
+  },
   "scripts": {
-    "test": "tsc -p tests/tsconfig.json && node --test tests/*.test.cjs"
+    "test": "tsc -p tests/tsconfig.json && node --test tests/*.test.cjs",
+    "test:station": "bash tests/station/run.sh"
   },
   "devDependencies": {
     "typescript": "5.8.3"

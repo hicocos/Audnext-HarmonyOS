@@ -1,8 +1,9 @@
 import { r } from '../model/Reader';
 import { accents, swatches, alpha, glyph, Glass, caption } from './Theme';
 import { header, link, navRow, reach, section, Segments, switchRow } from './Common';
-import { ReaderSheet } from './Drawer';
-import { modeNames, modes, playbackChoices, speedChoices } from './PlayerPanels';
+import { ActionEditor, shortcutLabel } from './HomeActions';
+import { ConfirmSheet, ReaderSheet } from './Drawer';
+import { fadeOptions, modeNames, modes, playbackChoices, speedChoices } from './PlayerPanels';
 
 interface StyleSample {
   glass: boolean;
@@ -114,7 +115,7 @@ export struct SettingsPage {
             caption({ text: name, color: r.prefs.accent === i ? r.p.primary : r.p.muted })
           }.width(54).padding({ top: 6, bottom: 6 }).accessibilityGroup(true)
             .onClick(() => r.settings(p => { p.accent = i; }))
-        })
+        }, (name: string) => name)
       }.padding({ top: 9, bottom: 9 })
       switchRow({ title: '深色模式使用纯黑背景', checked: r.prefs.black, toggle: (v: boolean) => r.settings(p => { p.black = v; }) })
       switchRow({ title: '夜间播放器', checked: r.prefs.bedtime, toggle: (v: boolean) => r.settings(p => { p.bedtime = v; }) })
@@ -135,6 +136,8 @@ export struct SettingsPage {
             }
           })
       }
+      navRow({ icon: $r('app.media.ic_widgets'), name: '首页快捷方式', detail: shortcutLabel(),
+        tap: () => { r.panel = 'homeActions'; } })
       navRow({ icon: $r('app.media.ic_cloud_sync'), name: '与账号同步外观', tap: () => { r.panel = 'syncStyle'; } })
     }.alignItems(HorizontalAlign.Start).width('100%').padding(12).backgroundColor(r.p.card).borderRadius(21)
   }
@@ -149,8 +152,15 @@ export struct SettingsPage {
       Text('快进与后退').fontSize(14).fontColor(r.p.muted).margin(9)
       Segments({ labels: ['5 秒', '10 秒', '15 秒', '30 秒', '60 秒'], index: [5, 10, 15, 30, 60].indexOf(r.prefs.back),
         choose: (i: number) => r.settings(p => { p.forward = p.back = [5, 10, 15, 30, 60][i]; }) })
+      Text('恢复播放时回退').fontSize(14).fontColor(r.p.muted).margin(9)
+      Segments({ labels: ['关闭', '3 秒', '5 秒', '10 秒', '15 秒', '30 秒'],
+        index: [0, 3, 5, 10, 15, 30].indexOf(r.prefs.rewind),
+        choose: (i: number) => r.settings(p => { p.rewind = [0, 3, 5, 10, 15, 30][i]; }) })
       Row().height(14)
       switchRow({ title: '书单自动连播', checked: r.prefs.automatic, toggle: (v: boolean) => r.settings(p => { p.automatic = v; }) })
+      fadeOptions()
+      switchRow({ title: '到时播完本章再停', checked: r.prefs.finishChapter,
+        toggle: (v: boolean) => r.settings(p => { p.finishChapter = v; }) })
       switchRow({ title: '封面手势', checked: r.prefs.gestures, toggle: (v: boolean) => r.settings(p => { p.gestures = v; }),
         note: '双击两侧快退或快进，长按添加书签' })
       switchRow({ title: '显示剩余收听时间', checked: r.prefs.remaining, toggle: (v: boolean) => r.settings(p => { p.remaining = v; }) })
@@ -168,6 +178,10 @@ export struct SettingsPage {
         navRow({ icon: $r('app.media.ic_subtitles'), name: '字幕跟读', tap: () => r.go('captions', r.audio.book!.item_id, r.audio.book!.title) })
       } else {
         caption({ text: '播放专辑后，在播放器的「更多操作」中导入字幕。', color: r.p.muted, size: 13 })
+      }
+      if (r.books?.subtitleLines) {
+        navRow({ icon: $r('app.media.ic_cleaning_services'), name: '清理字幕副本', detail: r.books.subtitleLines + ' 句',
+          tap: () => { r.panel = 'clearSubtitles'; } })
       }
     }.width('100%').padding(12).backgroundColor(r.p.card).borderRadius(21)
     section({ title: '收听记录' })
@@ -229,6 +243,16 @@ export function settingDialog() {
     ReaderSheet({ title: '主题与外观' }) {
       appearanceOptions()
     }
+  } else if (r.panel === 'homeActions') {
+    ActionEditor()
+  } else if (r.panel === 'clearSubtitles' && r.books) {
+    ConfirmSheet({ title: '清理字幕副本', label: '清理',
+      description: '移除当前账号在本机导入的所有字幕和校时设置。原始文件、下载音频和书签会保留。',
+      confirm: () => r.run(async () => {
+        r.books?.removeSubtitles();
+        r.panel = '';
+        r.message('已清理当前账号的字幕副本');
+      }) })
   } else if (r.panel === 'systemSpeed') {
     ReaderSheet({ title: '默认播放倍速' }) {
       speedChoices()

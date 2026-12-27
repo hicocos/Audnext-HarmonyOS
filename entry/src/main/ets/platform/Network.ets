@@ -96,7 +96,10 @@ export class HarmonyTransport implements Transport {
       chunks.push(part);
     };
     try {
-      const res = await session.fetch(request);
+      spec.signal?.check();
+      const pending = session.fetch(request);
+      const detach = spec.signal?.listen(() => session.cancel(request));
+      const res = await pending.finally(() => detach?.());
       if (size > spec.maxBytes) throw new Error('响应超出大小限制');
       const headers: Record<string, string> = {};
       let cookies: string[] = [];
@@ -116,6 +119,7 @@ export class HarmonyTransport implements Transport {
       }
       return { status: res.statusCode, headers, setCookies: cookies, data: bytes.buffer };
     } catch (e) {
+      spec.signal?.check();
       if (size > spec.maxBytes) throw new Error('站点返回的数据过大');
       const code = (e as BusinessError).code;
       if ([1007900035, 1007900051, 1007900060, 1007900077, 2300035, 2300060].includes(code)) {

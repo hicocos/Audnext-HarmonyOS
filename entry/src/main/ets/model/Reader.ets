@@ -178,7 +178,13 @@ export class Reader {
   }
 
   private readPrefs(): void {
-    this.prefs = this.db?.read<Preferences>(DEVICE, 'settings', 'appearance') ?? new Preferences();
+    const stored = this.db?.read<Preferences>(DEVICE, 'settings', 'appearance');
+    this.prefs = stored ?? new Preferences();
+    this.prefs.rewind ??= 0;
+    this.prefs.fade ??= 0;
+    this.prefs.lastTimer ??= 30;
+    this.prefs.finishChapter ??= false;
+    this.prefs.repeatCount ??= 3;
     if (!rates().includes(this.prefs.speed)) this.prefs.speed = 1;
     this.scale();
     this.appearance();
@@ -219,6 +225,9 @@ export class Reader {
     if (this.player) {
       this.player.backSeconds = this.prefs.back;
       this.player.forwardSeconds = this.prefs.forward;
+      this.player.rewindSeconds = this.prefs.rewind;
+      this.player.fadeSeconds = this.prefs.fade;
+      this.player.finishTimerChapter = this.prefs.finishChapter;
       this.player.preference = this.prefs.playback;
       this.player.automatic = this.prefs.automatic;
       this.player.preferLocal = this.prefs.preferLocal;
@@ -330,6 +339,9 @@ export class Reader {
     this.books = books;
     books.notes.flush().catch(() => {});
     const controls = new SystemControls(this.context!, player, this.art);
+    controls.changeSpeed = (speed: number) => {
+      if (this.player === player) this.settings(p => { p.speed = speed; });
+    };
     this.controls = controls;
     player.onChange = (state: NowPlaying) => {
       if (client !== this.client) return;
@@ -347,11 +359,14 @@ export class Reader {
     this.checkAt = 0;
     downloads.restore();
     this.pending = journal.pending();
+    books.conflicts = journal.branches().filter(row => !!row.conflict).length;
     sync.onChange = () => {
       if (client !== this.client) return;
       this.syncBusy = sync.busy();
       this.pending = journal.pending();
       if (!this.syncBusy) {
+        books.conflicts = journal.branches().filter(row => !!row.conflict).length;
+        if (this.visible && this.tab === 0) books.refreshToday();
         this.syncSignal++;
         books.history = journal.history();
       }
@@ -431,6 +446,16 @@ export class Reader {
     this.remember(profile);
   }
 
+  updateAvatar(client: Client, avatar?: string): void {
+    if (this.client !== client || !this.profile || this.closing) return;
+    this.identityRead++;
+    const profile = JSON.parse(JSON.stringify(this.profile)) as Profile;
+    profile.account.avatar_id = avatar;
+    this.profile = profile;
+    this.books?.updateProfile(profile);
+    this.remember(profile);
+  }
+
   private resetNavigation(): void {
     this.routes = [];
     this.tab = 0;
@@ -503,6 +528,8 @@ export class Reader {
   resume(): void {
     if (this.foreground) return;
     this.foreground = true;
+    this.grants.clear();
+    this.connected = networkType() !== 'offline';
     this.foregroundId++;
     this.checkAt = 0;
     this.pulse();
@@ -653,7 +680,7 @@ export class Reader {
   }
 
   grant(book: Book): void {
-    if (!this.profile) return;
+    if (!this.profile || !this.visible || !this.connected) return;
     if (canDownload(this.profile.site, book)) {
       this.grants.set(book.item_id, (book.library_id ?? '') + '/' + book.media_version_id);
     } else {
@@ -667,7 +694,7 @@ export class Reader {
   }
 
   allowed(book: Book): boolean {
-    return !!this.profile && canDownload(this.profile.site, book) &&
+    return !!this.profile && this.connected && canDownload(this.profile.site, book) &&
       this.grants.get(book.item_id) === (book.library_id ?? '') + '/' + book.media_version_id;
   }
 

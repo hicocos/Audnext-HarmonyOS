@@ -191,7 +191,7 @@ export struct DownloadCenter {
                   Button(label).fontSize(14).height(38).fontColor(i === this.filter ? r.p.onPrimary : r.p.ink)
                     .backgroundColor(i === this.filter ? r.p.primary : r.p.card).padding({ left: 11, right: 11 })
                     .onClick(() => { this.filter = i; })
-                })
+                }, (label: string) => label)
               }
             }.width('100%').scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Off).align(Alignment.Start)
           }
@@ -271,7 +271,7 @@ export function downloadDialogs() {
           r.settings(p => { p.downloadSort = i; });
           r.panel = '';
         } })
-      })
+      }, (name: string) => name)
     }
   }
 }

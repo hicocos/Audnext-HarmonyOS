@@ -31,6 +31,7 @@ interface PillArgs {
   tap: () => void;
 }
 export class Preferences {
+  homeActions?: string[];
   liquid: boolean = true;
   mode: number = 0;
   accent: number = 0;
@@ -41,6 +42,11 @@ export class Preferences {
   back: number = 15;
   forward: number = 15;
   speed: number = 1;
+  rewind: number = 0;
+  fade: number = 0;
+  finishChapter: boolean = false;
+  lastTimer: number = 30;
+  repeatCount: number = 3;
   playback: string = 'auto';
   grid: boolean = true;
   systemEffects: boolean = true;

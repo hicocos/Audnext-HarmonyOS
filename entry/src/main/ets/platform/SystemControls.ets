@@ -18,7 +18,9 @@ export class SystemControls {
   private key: string = '';
   private last: string = '';
   private tick: number = 0;
+  private position: number = 0;
   private warned: boolean = false;
+  changeSpeed?: (speed: number) => void;
 
   constructor(context: common.UIAbilityContext, player: Player, art: Artworks) {
     this.context = context;
@@ -38,7 +40,7 @@ export class SystemControls {
       session.on('rewind', () => { this.player.jump(false); });
       session.on('seek', (at: number) => { this.player.seek(at); });
       session.on('setSpeed', (speed: number) => {
-        if (rates().includes(speed)) this.player.setSpeed(speed);
+        if (rates().includes(speed)) this.changeSpeed?.(speed);
       });
       this.launcher = await wantAgent.getWantAgent({
         wants: [{ bundleName: this.context.abilityInfo.bundleName, abilityName: this.context.abilityInfo.name,
@@ -60,9 +62,12 @@ export class SystemControls {
     const key = [state.book?.item_id ?? '', state.index, state.speed, state.playing, state.loading,
       state.error, state.message].join('|');
     const t = Date.now();
-    if (key === this.last && t - this.tick < 3000) return;
+    const estimated = this.position + (state.playing && !state.loading ? (t - this.tick) * state.speed : 0);
+    const moved = state.playing ? Math.abs(state.position - estimated) > 1100 : state.position !== this.position;
+    if (key === this.last && !moved && t - this.tick < 3000) return;
     this.last = key;
     this.tick = t;
+    this.position = state.position;
     this.serial = this.serial.then(() => this.apply(state)).catch(() => {
       if (this.warned) return;
       this.warned = true;
@@ -87,7 +92,7 @@ export class SystemControls {
     if (!this.session && state.playing) await this.activate();
     const session = this.session;
     if (!session) return;
-    const key = state.book.item_id + '/' + state.index;
+    const key = state.book.item_id + '/' + state.book.media_version_id + '/' + state.index;
     if (key !== this.key) {
       this.key = key;
       await session.setAVMetadata(this.metadata(state));

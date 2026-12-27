@@ -1,3 +1,4 @@
+import { Cancellation } from './Cancel';
 import { MediaResource } from './Models';
 import { Client, mediaPath, NetworkError, ResponseData } from './Site';
 
@@ -137,6 +138,7 @@ export class MediaStream {
   private cacheIndex: number = -1;
   private cached?: ArrayBuffer;
   private stopped: boolean = false;
+  private readonly signal = new Cancellation();
 
   constructor(source: MediaResource, version: string, client: Client, host: string, nonce: string,
     encode: (text: string) => ArrayBuffer) {
@@ -152,6 +154,7 @@ export class MediaStream {
 
   stop(): void {
     this.stopped = true;
+    this.signal.cancel();
     this.cached = undefined;
   }
 
@@ -164,10 +167,10 @@ export class MediaStream {
 
   private async fetch(path: string, size: number, range?: string): Promise<ResponseData> {
     try {
-      return await this.client.media(path, size, range);
+      return await this.client.media(path, size, range, undefined, this.signal);
     } catch (e) {
       if (this.stopped || !(e instanceof NetworkError)) throw e;
-      return this.client.media(path, size, range);
+      return this.client.media(path, size, range, undefined, this.signal);
     }
   }
 

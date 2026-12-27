@@ -139,7 +139,7 @@ export struct ShelfPage {
           Button(label).fontColor(this.category === i ? r.p.primary : r.p.ink)
             .backgroundColor(this.category === i ? r.p.selected : Color.Transparent)
             .height(36).fontSize(14).onClick(() => { this.category = i; })
-        })
+        }, (label: string) => label)
       }.width('100%').margin({ top: 4, bottom: 11 })
     }
     if (this.category === 1 && r.profile?.site.track_favorites) {

@@ -1,3 +1,4 @@
+import { AvatarPage } from './Avatar';
 import { DownloadCenter } from './DownloadCenter';
 import { CaptionsPage } from './Captions';
 import { FeedbackPage } from './Feedback';
@@ -30,7 +31,7 @@ export struct RoutePage {
         if ((this.route.name === 'find' || this.route.name === 'entity') && r.books) {
           FindPage({ data: r.books, route: this.route })
         } else if (this.route.name === 'detail' && r.books) {
-          DetailPage({ item: this.route.arg, data: r.books })
+          DetailPage({ item: this.route.arg, data: r.books, generation: r.foregroundId })
         } else if (this.route.name === 'settings') {
           SettingsPage({ start: this.route.arg === 'playback' ? 1 : this.route.arg === 'network' ? 3 : 0 })
         } else if (this.route.name === 'about') {
@@ -47,6 +48,8 @@ export struct RoutePage {
           ReportsPage({ route: this.route, signal: r.syncSignal })
         } else if (this.route.name === 'accounts' && r.profile) {
           AccountsPage({ route: this.route, profile: r.profile })
+        } else if (this.route.name === 'avatar' && r.profile) {
+          AvatarPage({ route: this.route, profile: r.profile })
         } else if (this.route.name === 'connection' && r.profile) {
           ConnectionPage({ route: this.route, profile: r.profile })
         } else if (this.route.name === 'devices' && r.profile) {

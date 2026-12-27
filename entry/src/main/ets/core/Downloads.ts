@@ -1,3 +1,4 @@
+import { Cancellation } from './Cancel';
 import { Book, MediaResource, Progress, Session, Site, Timeline } from './Models';
 import { ApiError, Client, explain, mediaPath, NetworkError, safeId } from './Site';
 import { canDownload } from './Library';
@@ -134,7 +135,7 @@ function blocked(e: unknown): boolean {
 }
 
 export async function fetchAudio(client: Client, file: DownloadFile, disk: Disk, key: string,
-  alive: () => boolean, progress: (bytes: number) => void): Promise<void> {
+  alive: () => boolean, progress: (bytes: number) => void, signal?: Cancellation): Promise<void> {
   const total = file.length_bytes;
   let have = await disk.bytes(key);
   if (!alive()) throw interrupted();
@@ -147,7 +148,7 @@ export async function fetchAudio(client: Client, file: DownloadFile, disk: Disk,
     if (!alive()) throw interrupted();
     const end = Math.min(total, have + 512 * 1024) - 1;
     const size = Math.min(2 * 1024 * 1024, Math.max(16384, total));
-    const response = await client.media(file.url, size, 'bytes=' + have + '-' + end, file.etag);
+    const response = await client.media(file.url, size, 'bytes=' + have + '-' + end, file.etag, signal);
     if (!alive()) throw interrupted();
     const full = response.status === 200;
     const range = full ? { start: 0, end: total - 1 } : { start: have, end };
@@ -185,6 +186,7 @@ export class Downloads {
   private readonly owner: string;
   private stopped = false;
   private transfer?: Promise<void>;
+  private task?: Cancellation;
   private active = '';
   private cancelled = new Set<string>();
   private revisions = new Map<string, number>();
@@ -289,7 +291,7 @@ export class Downloads {
   pause(item: string): void {
     const row = this.find(item);
     if (!row || !['queued', 'running'].includes(row.status)) return;
-    if (this.active === item) this.cancelled.add(item);
+    if (this.active === item) { this.cancelled.add(item); this.task?.cancel(); }
     this.invalidate(item);
     this.save({ ...row, status: 'paused', message: '已暂停' });
   }
@@ -323,6 +325,8 @@ export class Downloads {
       if (!row) return;
       const item = row.item.item_id;
       this.active = item;
+      this.task = new Cancellation();
+      const signal = this.task;
       this.cancelled.delete(item);
       const active = (): boolean => !this.stopped && !this.cancelled.has(item);
       const alive = (): boolean => active() && !this.waiting();
@@ -330,15 +334,15 @@ export class Downloads {
         row.status = 'running';
         row.message = '正在读取下载清单';
         this.save(row);
-        const site = await this.client.site();
+        const site = await this.client.site(signal);
         if (!alive()) throw interrupted();
-        const book = await this.client.get<Book>('items/' + safeId(item));
+        const book = await this.client.get<Book>('items/' + safeId(item), signal);
         if (!canDownload(site, book) || book.item_id !== item) {
           throw new ApiError(403, 'DOWNLOAD_DENIED', '当前账号没有这本书的下载权限');
         }
         if (book.media_version_id !== row.version) throw new Error('音频版本已变化，请先移除旧版副本');
         if (!alive()) throw interrupted();
-        const manifest = await this.client.get<Manifest>(manifestPath(item, row.version));
+        const manifest = await this.client.get<Manifest>(manifestPath(item, row.version), signal);
         if (!alive()) throw interrupted();
         row.checked = Date.now();
         row.total = checkManifest(manifest, item, row.version, row.checked);
@@ -354,7 +358,7 @@ export class Downloads {
         if (!alive()) throw interrupted();
         row.message = '准备离线进度';
         this.save(row);
-        await this.prepare(row, book, site).catch(() => {});
+        await this.prepare(row, book, site, signal).catch(() => {});
         if (!active()) continue;
         row.status = 'ready';
         row.message = row.branch ? '' : '本机可听，联网后可重试同步';
@@ -370,6 +374,7 @@ export class Downloads {
         if (wait) break;
       } finally {
         this.active = '';
+        this.task = undefined;
       }
     }
   }
@@ -401,17 +406,18 @@ export class Downloads {
           row.message = '正在下载第 ' + (i + 1) + ' / ' + row.count + ' 轨';
           this.save(row);
         }
-      });
+      }, this.task);
       saved += file.length_bytes;
       row.done = i + 1;
     }
     row.bytes = saved;
   }
 
-  private async prepare(row: Download, book: Book, site: Site): Promise<void> {
+  private async prepare(row: Download, book: Book, site: Site, signal?: Cancellation): Promise<void> {
+    signal?.check();
     if (this.stopped || site.web_playback === false) return;
     const target = await this.playback.create(book, site, [{ container: 'mp3', codec: 'mp3' },
-      { container: 'mp4', codec: 'aac' }, { container: 'flac', codec: 'flac' }]);
+      { container: 'mp4', codec: 'aac' }, { container: 'flac', codec: 'flac' }], 'auto', undefined, signal);
     await this.playback.close(target.session);
     row.branch = target.session.branch_id;
   }
@@ -437,7 +443,7 @@ export class Downloads {
     if (!row || this.stopped) return;
     this.invalidate(item);
     const pending = this.active === item;
-    if (pending) this.cancelled.add(item);
+    if (pending) { this.cancelled.add(item); this.task?.cancel(); }
     this.save({ ...row, status: 'removing', message: '正在清理文件' });
     if (pending) await this.transfer;
     if (this.stopped) return;
@@ -466,20 +472,20 @@ export class Downloads {
 
   // A remembered manifest never authorizes a new download. It can authorize its existing verified files
   // only until the earlier of server expiry and the local 30-day cap.
-  async review(item: string): Promise<Download> {
+  async review(item: string, signal?: Cancellation): Promise<Download> {
     const row = this.find(item);
     if (!row || !['ready', 'denied'].includes(row.status) || !row.parts || row.done !== row.count) throw new Error(unavailable);
     const revision = this.revisions.get(item);
     const current = (): boolean => !this.stopped && this.revisions.get(item) === revision;
     try {
-      const site = await this.client.site();
+      const site = await this.client.site(signal);
       if (site.web_download === false) throw new ApiError(403, 'DOWNLOAD_DENIED', '站点已关闭离线下载');
       if (site.maintenance) throw new NetworkError('站点正在维护');
-      const book = await this.client.get<Book>('items/' + safeId(item));
+      const book = await this.client.get<Book>('items/' + safeId(item), signal);
       if (book.item_id !== item || !canDownload(site, book) || book.media_version_id !== row.version) {
         throw new ApiError(403, 'DOWNLOAD_DENIED', '下载授权失效或音频版本已变化');
       }
-      const manifest = await this.client.get<Manifest>(manifestPath(item, row.version));
+      const manifest = await this.client.get<Manifest>(manifestPath(item, row.version), signal);
       if (!current()) throw new Error(unavailable);
       const now = Date.now();
       checkManifest(manifest, item, row.version, now);
@@ -517,13 +523,13 @@ export class Downloads {
     return { ...branch.session, start_position: branch.last };
   }
 
-  async open(item: string, site: Site): Promise<OfflineCopy> {
+  async open(item: string, site: Site, signal?: Cancellation): Promise<OfflineCopy> {
     let row = this.find(item);
     if (!row || row.status !== 'ready' || this.stopped) throw new Error(unavailable);
     let reachable = false;
     if (this.network() !== 'offline') {
       try {
-        row = await this.review(item);
+        row = await this.review(item, signal);
         reachable = true;
       } catch (e) {
         if (!(e instanceof NetworkError || (e instanceof ApiError && (e.status >= 500 || e.status === 429)))) throw e;
@@ -539,13 +545,13 @@ export class Downloads {
       if (this.sync.journal.recent(item)?.pending) await this.sync.flush().catch(() => {});
       const local = this.sync.journal.recent(item);
       if (!local?.pending && !this.sync.journal.branches().some(b => b.session.item_id === item && !!b.conflict)) {
-        const progress = await this.client.get<Progress>('items/' + safeId(item) + '/progress').catch(() => undefined);
+        const progress = await this.client.get<Progress>('items/' + safeId(item) + '/progress', signal).catch(() => undefined);
         if (progress?.position?.media_version_id === row.version) position = progress.position.book_ms;
         const branch = row.branch && this.sync.journal.branch(row.branch);
         if ((!session || (progress && branch && branch.base !== progress.revision)) && !this.stopped) {
           // A stale baseline must not overwrite a newer position. Prepare a fresh closed sync session.
           try {
-            await this.prepare(row, archive.book, site);
+            await this.prepare(row, archive.book, site, signal);
             if (this.revisions.get(item) !== revision || this.stopped) throw new Error(unavailable);
             this.save(row);
           } catch (e) {
@@ -555,6 +561,7 @@ export class Downloads {
       }
       session = this.continuing(row);
     }
+    signal?.check();
     if (this.revisions.get(item) !== revision || !this.usable(item, row.version)) throw new Error(unavailable);
     const recent = this.sync.journal.recent(item);
     if (position === undefined && recent?.position.media_version_id === row.version) position = recent.position.book_ms;

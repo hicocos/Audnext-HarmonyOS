@@ -184,3 +184,248 @@ test('sentence practice plays three passes then continues; sleep takes priority'
   assert.ok(!player.snapshot.playing)
   assert.equal(player.snapshot.position,77000)
 })
+
+test('a second open preempts a stalled book read and cannot leak the old response', {timeout: 2000}, async () => {
+  const { player, output } = setup()
+  let entered, finish
+  const started = new Promise(r => { entered = r })
+  const stall = new Promise(r => { finish = r })
+  const send = player.api.client.transport.send.bind(player.api.client.transport)
+  player.api.client.transport.send = req => {
+    if (req.url.endsWith('/items/slow')) { entered(); return stall }
+    return send(req)
+  }
+  const first = player.open('slow')
+  await started
+  await player.open('book', 75000)
+  finish(response({...book, item_id:'slow'}))
+  await first
+  assert.equal(player.snapshot.book.item_id, 'book')
+  assert.equal(player.snapshot.position, 75000)
+  assert.equal(output.sources.length, 1)
+})
+
+test('stop never waits out a full preparing interval and closes the original session', {timeout: 2000}, async () => {
+  const {player, output, journal}=setup()
+  const create = player.api.create.bind(player.api)
+  player.api.create = async (...args) => ({...await create(...args),state:'preparing',retry_after_seconds:120})
+  let entered
+  const waiting = new Promise(r=>{entered=r})
+  player.api.system = {...services, wait:() => { entered(); return new Promise(()=>{}) }}
+  const opening=player.open('book')
+  await waiting
+  await player.stop()
+  await opening
+  assert.equal(player.snapshot.book, undefined)
+  assert.equal(output.sources.length, 0)
+  assert.equal(journal.branches()[0].closed,true)
+})
+
+test('a paused buffering stream stays silent when the buffer fills',async()=>{
+  const {player,output}=setup()
+  await player.open('book')
+  output.tick(1000,1000)
+  output.events.buffering(true)
+  await player.pause()
+  output.tick(6000,2000)
+  output.events.buffering(false)
+  await player.settled()
+  assert.equal(player.snapshot.position,1000)
+  assert.equal(output.isPlaying,false)
+  assert.equal(player.snapshot.loading,false)
+})
+
+test('a wall timer expiring exactly at EOF does not automatically start the next queue item',async()=>{
+  const {player,output}=setup({start:150000})
+  await player.playQueue([{itemId:'book'},{itemId:'book'}])
+  player.sleep(1)
+  const original=Date.now
+  try {
+    const until=player.snapshot.timerAt
+    Date.now=()=>until
+    output.events.completed()
+    await player.settled()
+  } finally { Date.now=original }
+  assert.equal(output.sources.length,1)
+  assert.equal(player.snapshot.playing,false)
+  assert.equal(player.snapshot.timerAt,0)
+  assert.equal(player.snapshot.message,'已听完')
+})
+
+function skipping(ctx, intro = 4, outro = 5) {
+  const rule = { item_id: 'book', intro_seconds: intro, outro_seconds: outro, revision: 3 }
+  const client = ctx.player.api.client
+  const get = client.get.bind(client)
+  client.get = (path, signal) => path.endsWith('/skip-settings') ? Promise.resolve(rule) : get(path, signal)
+  return ctx
+}
+
+test('coalesces rapid seeks across tracks, including relative jumps, without resuming a paused book', async () => {
+  const {player, output} = setup()
+  await player.open('book', 0, false)
+  let ready, unblock
+  const entered = new Promise(resolve => { ready = resolve })
+  output.seek = () => new Promise(resolve => { unblock = resolve; ready() })
+  const first = player.seek(25000)
+  await entered
+  const pending = [player.seek(38000), player.seek(50000), player.jump(true), player.jump(true)]
+  unblock()
+  await Promise.all([...pending, first])
+  assert.equal(output.sources.length, 2)
+  assert.equal(output.sources[1].offset, 20000)
+  assert.equal(player.snapshot.position, 80000)
+  assert.equal(player.snapshot.playing, false)
+})
+
+test('pause cancels a long prepare, saves the exact point and allows retry', {timeout: 2000}, async () => {
+  const { player, output, sync } = setup({start: 93000})
+  const create = player.api.create.bind(player.api)
+  player.api.create = async (...args) => ({...await create(...args), state:'preparing', retry_after_seconds:120})
+  let ready
+  const entered = new Promise(resolve => { ready = resolve })
+  player.api.system = {...services, wait: () => { ready(); return new Promise(()=>{}) }}
+  const opening = player.open('book')
+  await entered
+  await player.pause()
+  await opening
+  await sync.flush()
+  assert.equal(output.sources.length, 0)
+  assert.equal(player.snapshot.loading, false)
+  assert.equal(player.snapshot.position, 93000)
+  player.api.create = create
+  await player.play()
+  assert.equal(player.snapshot.position, 93000)
+  assert.equal(output.isPlaying, true)
+})
+
+test('rewind at resume applies on cold open and after thirty seconds, never after manual seeking', async () => {
+  const {player, output} = setup({start: 100000})
+  player.rewindSeconds = 5
+  await player.open('book')
+  assert.equal(player.snapshot.position, 95000)
+  await player.pause()
+  output.ms += 29999
+  await player.play()
+  assert.equal(player.snapshot.position, 95000)
+  await player.pause()
+  output.ms += 30000
+  await player.play()
+  assert.equal(player.snapshot.position, 90000)
+  await player.pause()
+  output.ms += 40000
+  await player.seek(120000)
+  await player.play()
+  assert.equal(player.snapshot.position, 120000)
+  await player.open('book', 37000)
+  assert.equal(player.snapshot.position, 37000)
+})
+
+test('auto intro is limited to chapter starts and never overrides a bookmark or mid-intro resume', async () => {
+  const {player, output} = skipping(setup())
+  await player.open('book')
+  assert.equal(player.snapshot.position, 4000)
+  assert.equal(output.sources[0].offset, 4000)
+  await player.open('book', 0)
+  assert.equal(player.snapshot.position, 0)
+  await player.open('book', 77000)
+  assert.equal(player.snapshot.position, 77000)
+  const mid = skipping(setup({start: 2300}))
+  await mid.player.open('book')
+  assert.equal(mid.player.snapshot.position, 2300)
+})
+
+test('skips outro and following intro, manual seek inside an outro is respected', async () => {
+  const {player, output} = skipping(setup({start: 71500}))
+  await player.open('book')
+  output.tick(12200, 700)
+  await player.settled()
+  assert.equal(player.snapshot.position, 81000)
+  await player.seek(74000)
+  output.tick(14500, 500)
+  await player.settled()
+  assert.equal(player.snapshot.position, 74500)
+  output.tick(17100, 2600)
+  await player.settled()
+  assert.equal(player.snapshot.position, 81000)
+})
+
+test('an outro crossing a track boundary respects chapter timer and records only decoded listening time', async () => {
+  const {player, output, sync, submitted} = skipping(setup({start: 49000}), 4, 27)
+  await player.open('book')
+  player.sleep(0, 1)
+  output.tick(50200, 1200)
+  await player.settled()
+  await sync.flush()
+  assert.equal(output.isPlaying, false)
+  assert.equal(player.snapshot.position, 77000)
+  assert.equal(player.snapshot.timerEnd, 0)
+  assert.equal(output.sources.length, 1)
+  assert.ok(submitted.some(e => e.action === 'seek' && e.position.book_ms === 77000))
+  assert.deepEqual(submitted.filter(e => e.action === 'listen').map(e => e.listened_ms), [1200])
+})
+
+test('skipping the last outro finishes the book once, late EOF events are ignored', async () => {
+  const {player, output, sync, submitted} = skipping(setup({start: 153000}))
+  let finished = 0
+  player.onFinished = () => finished++
+  await player.open('book')
+  output.tick(95100, 2100)
+  output.events.completed()
+  await player.settled()
+  await sync.flush()
+  assert.equal(player.snapshot.position, timeline.duration_ms)
+  assert.equal(output.isPlaying, false)
+  assert.equal(finished, 1)
+  assert.deepEqual(submitted.filter(e => e.action === 'listen').map(e => e.listened_ms), [2100])
+})
+
+test('sleep fade follows playback speed and wall-clock extension adds exact minutes', async () => {
+  const {player, output} = setup({start: 63000})
+  output.gain = gain => { output.scale = gain }
+  await player.open('book')
+  player.fadeSeconds = 10
+  player.setSpeed(2)
+  player.sleep(0, 1)
+  assert.equal(output.scale, 0.7)
+  output.tick(7000, 2000)
+  assert.equal(output.scale, 0.5)
+  player.extendTimer(0)
+  assert.equal(player.snapshot.timerEnd, timeline.duration_ms)
+  assert.equal(output.scale, 1)
+  player.sleep(5)
+  const until = player.snapshot.timerAt
+  player.extendTimer(10)
+  assert.equal(player.snapshot.timerAt, until + 600000)
+  const original = Date.now
+  try {
+    Date.now = () => until + 596000
+    player.pulse()
+    assert.equal(output.scale, 0.4)
+    Date.now = () => until + 600001
+    player.pulse()
+    await player.settled()
+    assert.equal(output.scale, 1)
+    assert.equal(output.isPlaying, false)
+  } finally { Date.now = original }
+})
+
+test('finish-current-chapter timer spans a track boundary and prevents further playback', async () => {
+  const {player, output} = setup({start: 52000})
+  await player.open('book')
+  player.finishTimerChapter = true
+  player.sleep(1)
+  const until = player.snapshot.timerAt
+  const original = Date.now
+  try {
+    Date.now = () => until
+    output.events.completed()
+    await player.settled()
+    assert.equal(player.snapshot.timerAt, 0)
+    assert.equal(player.snapshot.timerEnd, 77000)
+    assert.equal(output.isPlaying, true)
+    output.tick(17400, 17400)
+    await player.settled()
+    assert.equal(output.isPlaying, false)
+    assert.equal(player.snapshot.position, 77000)
+  } finally { Date.now = original }
+})

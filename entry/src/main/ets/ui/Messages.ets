@@ -198,7 +198,7 @@ export struct MessagesPage {
               }.height(44)
               Row().width(61).height(3).backgroundColor(this.tab === i ? r.p.primary : Color.Transparent).borderRadius(3)
             }.layoutWeight(1).onClick(() => this.switchTo(i))
-          })
+          }, (label: string) => label)
         }.width('100%').border({ width: { bottom: 0.6 }, color: r.p.hairline })
         Column() {
           if (this.tab === 0) { this.inbox() }

@@ -37,6 +37,8 @@ export class HarmonyOutput implements AudioOutput {
   private file?: fs.File;
   private client: Client;
   private volume: number = 1;
+  private timerGain: number = 1;
+  private generation: number = 0;
   private effects: boolean = true;
   private ducked: boolean = false;
   private cancelLoad?: () => void;
@@ -62,13 +64,27 @@ export class HarmonyOutput implements AudioOutput {
   }
 
   async load(source: MediaResource, version: string, offset: number, speed: number, events: OutputEvents): Promise<void> {
-    await this.release();
+    const release = this.release();
+    const id = this.generation;
+    const check = (): void => {
+      if (this.generation !== id) throw new Error('已取消播放');
+    };
+    await release;
+    check();
     const local = source.kind === 'offline';
     const url = local ? '' : await this.loop.open(source, version, this.client);
-    if (local) this.file = await this.store.open(source.url);
+    check();
+    if (local) {
+      const file = await this.store.open(source.url);
+      if (id !== this.generation) await fs.close(file).catch(() => {});
+      check();
+      this.file = file;
+    }
     const av = await media.createAVPlayer();
+    if (id !== this.generation) await av.release().catch(() => {});
+    check();
     this.current = av;
-    const valid = (): boolean => this.current === av;
+    const valid = (): boolean => this.current === av && id === this.generation;
     av.on('timeUpdate', (ms: number) => {
       if (valid()) events.time(ms);
     });
@@ -83,8 +99,8 @@ export class HarmonyOutput implements AudioOutput {
         case audio.InterruptHint.INTERRUPT_HINT_PAUSE: events.interrupt('pause'); break;
         case audio.InterruptHint.INTERRUPT_HINT_STOP: events.interrupt('stop'); break;
         case audio.InterruptHint.INTERRUPT_HINT_RESUME: events.interrupt('resume'); break;
-        case audio.InterruptHint.INTERRUPT_HINT_DUCK: this.ducked = true; av.setVolume(this.volume * 0.2); break;
-        case audio.InterruptHint.INTERRUPT_HINT_UNDUCK: this.ducked = false; av.setVolume(this.volume); break;
+        case audio.InterruptHint.INTERRUPT_HINT_DUCK: this.ducked = true; this.applyVolume(); break;
+        case audio.InterruptHint.INTERRUPT_HINT_UNDUCK: this.ducked = false; this.applyVolume(); break;
       }
     });
     av.on('audioOutputDeviceChangeWithInfo', (info: audio.AudioStreamDeviceChangeInfo) => {
@@ -134,9 +150,11 @@ export class HarmonyOutput implements AudioOutput {
       if (local && this.file) av.fdSrc = { fd: this.file.fd, offset: 0, length: source.length_bytes! };
       else av.url = url;
     });
+    check();
     this.ducked = false;
     this.applySound();
     if (offset > 0) await this.seek(offset);
+    check();
     if (speed !== 1) this.speed(speed);
   }
 
@@ -155,8 +173,11 @@ export class HarmonyOutput implements AudioOutput {
     const av = this.current;
     if (!av) throw new Error('没有可定位的音轨');
     await new Promise<void>((resolve: () => void, reject: (e: Error) => void) => {
+      let pending = true;
       const timer = setTimeout(() => done(false), 15000);
       const done = (ok: boolean): void => {
+        if (!pending) return;
+        pending = false;
         clearTimeout(timer);
         this.cancelSeek = undefined;
         av.off('seekDone');
@@ -182,8 +203,20 @@ export class HarmonyOutput implements AudioOutput {
   private applySound(): void {
     const av = this.current;
     if (av && (av.state === 'playing' || av.state === 'prepared' || av.state === 'paused')) {
-      av.setVolume(this.ducked ? this.volume * 0.2 : this.volume);
+      this.applyVolume();
       av.audioEffectMode = this.effects ? audio.AudioEffectMode.EFFECT_DEFAULT : audio.AudioEffectMode.EFFECT_NONE;
+    }
+  }
+
+  gain(scale: number): void {
+    this.timerGain = scale;
+    this.applyVolume();
+  }
+
+  private applyVolume(): void {
+    const av = this.current;
+    if (av && (av.state === 'playing' || av.state === 'prepared' || av.state === 'paused')) {
+      av.setVolume(this.volume * this.timerGain * (this.ducked ? 0.2 : 1));
     }
   }
 
@@ -195,10 +228,15 @@ export class HarmonyOutput implements AudioOutput {
     return this.loop.current?.complete() ?? false;
   }
 
-  async release(): Promise<void> {
+  cancelPending(): void {
+    this.generation++;
     this.cancelSeek?.();
     this.cancelLoad?.();
     this.cancelLoad = undefined;
+  }
+
+  async release(): Promise<void> {
+    this.cancelPending();
     const av = this.current;
     const file = this.file;
     this.file = undefined;

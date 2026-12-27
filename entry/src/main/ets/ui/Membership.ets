@@ -129,7 +129,7 @@ export struct MembershipPage {
         ForEach([7, 30, 365], (days: number) => {
           navRow({ icon: $r('app.media.ic_event_available'), name: '续期 ' + days + ' 天',
             detail: cost(this.wallet!, days) + ' 积分', tap: () => this.choose(days) })
-        })
+        }, (days: number) => String(days))
       }.width('100%').padding(6).backgroundColor(r.p.card).borderRadius(18).margin({ top: 10 })
     } else if (!this.wallet!.enabled && !this.wallet!.progress) {
       Text('当前站点暂未提供积分服务').fontColor(r.p.muted).fontSize(14).margin({ top: 16 })

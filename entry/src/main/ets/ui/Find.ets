@@ -164,7 +164,7 @@ export struct FindPage {
               this.search(w, true);
               this.remember();
             })
-          })
+          }, (w: string) => w)
         }
       }.width('100%').align(Alignment.Start).scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Off)
     }
@@ -294,7 +294,7 @@ export struct FindPage {
               r.panel = '';
               this.load([]);
             } })
-          })
+          }, (label: string) => label)
         }
       }
     }.width('100%').height('100%')

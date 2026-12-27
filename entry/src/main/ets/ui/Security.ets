@@ -63,7 +63,7 @@ struct PasswordSheet {
               else if (i === 1) this.next = v;
               else this.confirm = v;
             })
-        })
+        }, (label: string) => label)
         if (this.problem) { caption({ text: this.problem, color: r.p.danger }) }
         Button('确认修改').width('100%').height(48).backgroundColor(r.p.primary).fontColor(r.p.onPrimary)
           .enabled(!this.busy && !!this.before && !!this.next && !!this.confirm).onClick(() => this.save())

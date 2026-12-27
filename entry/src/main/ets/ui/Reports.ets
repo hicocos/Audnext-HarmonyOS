@@ -1,4 +1,4 @@
-import { i18n } from '@kit.LocalizationKit';
+import { timeZone } from '../model/Books';
 import { Book } from '../core/Models';
 import { calendar, DailyBook, dateBefore, dateKey, elapsed, Heard, localDate, pad } from '../core/History';
 import { Listening, ListeningRow, params } from '../core/Library';
@@ -10,14 +10,6 @@ import { backTitle, BookRow, failure, header, hint, link, loading, navRow, progr
 import { option, ReaderSheet } from './Drawer';
 
 const weeks = ['一', '二', '三', '四', '五', '六', '日'];
-
-function zone(): string {
-  try {
-    return i18n.getTimeZone().getID() || 'UTC';
-  } catch {
-    return 'UTC';
-  }
-}
 
 function dayLabel(value: string): string {
   const d = localDate(value);
@@ -73,7 +65,7 @@ export struct ReportsPage {
   private timer = -1;
 
   aboutToAppear(): void {
-    this.goal = r.db!.read<number>(r.client!.owner, 'prefs', 'daily') ?? 0;
+    this.goal = r.books?.dailyGoal ?? 0;
     if (this.route.name !== 'stats') this.range = 30;
     if (this.route.name === 'calendar') this.current = this.route.arg || this.today;
     this.load();
@@ -114,7 +106,7 @@ export struct ReportsPage {
         this.stats = localStats(this.range, this.today);
         this.local = true;
       } else {
-        const data = await client.get<Listening>('me/listening' + params({ days: String(this.range), time_zone: zone() }));
+        const data = await client.get<Listening>('me/listening' + params({ days: String(this.range), time_zone: timeZone() }));
         if (id !== this.ticket || client !== r.client) return;
         if (!data.totals || !data.previous || !Array.isArray(data.series) || !Array.isArray(data.top) ||
           (data.days && data.days !== this.range)) throw new Error('站点返回的统计周期不匹配');
@@ -171,7 +163,7 @@ export struct ReportsPage {
 
   private setGoal(minutes: number): void {
     this.goal = minutes;
-    r.db!.write(r.client!.owner, 'prefs', 'daily', minutes);
+    r.books?.setGoal(minutes);
     r.panel = '';
   }
 
@@ -329,7 +321,7 @@ export struct ReportsPage {
       Row() {
         ForEach(weeks, (w: string) => {
           Text(w).fontColor(r.p.muted).fontSize(14).textAlign(TextAlign.Center).layoutWeight(1)
-        })
+        }, (w: string) => w)
       }.width('100%')
       ForEach(this.month.filter((_d: string, i: number) => i % 7 === 0), (_d: string, week: number) => {
         Row({ space: 3 }) {
@@ -409,7 +401,7 @@ export struct ReportsPage {
           caption({ text: '目标保存在这台设备上，达到目标后可以继续收听。', color: r.p.muted })
           ForEach([0, 10, 15, 20, 30, 45, 60, 90, 120], (n: number) => {
             option({ text: n ? n + ' 分钟' : '关闭', selected: this.goal === n, choose: () => this.setGoal(n) })
-          })
+          }, (n: number) => String(n))
         }
       }
     }.width('100%').height('100%')

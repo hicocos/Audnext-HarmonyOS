@@ -33,7 +33,7 @@ struct Spotlight {
         Circle().width(this.side + i * 47).height(this.side + i * 47)
           .fill(Color.Transparent).stroke('#15FFFFFF').strokeWidth(0.8)
           .translate({ x: i * 23.5 - 20, y: 37 })
-      })
+      }, (i: number) => String(i))
       Row({ space: 12 }) {
         Column() {
           Row({ space: 6 }) {

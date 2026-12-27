@@ -1,3 +1,4 @@
+import { Cancellation } from './Cancel';
 import { Account, Device, Identity, ownerKey, Profile, Site } from './Models';
 
 export const API = '/api/v1/';
@@ -70,11 +71,30 @@ export function mediaPath(path: string, version?: string, kind?: string): string
 }
 
 export interface RequestSpec {
+  signal?: Cancellation;
   url: string;
   method: string;
   headers: Record<string, string>;
-  body?: string;
+  body?: string | ArrayBuffer;
   maxBytes: number;
+}
+
+interface RequestOptions {
+  body?: string | ArrayBuffer;
+  key?: string;
+  range?: string;
+  limit?: number;
+  ifMatch?: string;
+  signal?: Cancellation;
+  avatarToken?: string;
+}
+
+interface AvatarPermit {
+  upload_token: string | null;
+}
+
+interface AvatarResult {
+  avatar_id: string;
 }
 
 export interface ResponseData {
@@ -243,11 +263,15 @@ export class PublicSite {
     this.vault = vault;
   }
 
-  protected async request(path: string, method: string, body?: string, key?: string, cookie?: string,
-    range?: string, limit: number = JSON_LIMIT, ifMatch?: string): Promise<ResponseData> {
+  protected async request(path: string, method: string, options: RequestOptions = {}, cookie?: string): Promise<ResponseData> {
+    const { body, key, range, limit, ifMatch, signal, avatarToken } = options;
     const headers: Record<string, string> = { 'Accept': 'application/json', 'Cache-Control': 'no-store' };
     if (method !== 'GET' && method !== 'HEAD') headers['Origin'] = this.origin;
-    if (body !== undefined) headers['Content-Type'] = 'application/json';
+    if (body instanceof ArrayBuffer) {
+      if (path !== 'me/avatar' || method !== 'PUT') throw new Error('不支持的图片上传地址');
+      headers['Content-Type'] = 'image/jpeg';
+      if (avatarToken) headers['X-Avatar-Upload'] = avatarToken;
+    } else if (body !== undefined) headers['Content-Type'] = 'application/json';
     if (key) headers['Idempotency-Key'] = safeId(key);
     if (cookie) headers['Cookie'] = cookie;
     if (path.startsWith('media/') || path.startsWith('me/avatar/') || path.startsWith('discovery/avatars/')) {
@@ -256,7 +280,10 @@ export class PublicSite {
     }
     if (range) headers['Range'] = range;
     if (ifMatch) headers['If-Match'] = ifMatch;
-    const res = await this.transport.send({ url: endpoint(this.origin, path), method, headers, body, maxBytes: limit });
+    signal?.check();
+    const sent = this.transport.send({ url: endpoint(this.origin, path), method, headers, body, maxBytes: limit ?? JSON_LIMIT, signal });
+    const res = await (signal ? signal.watch(sent) : sent);
+    signal?.check();
     if (res.status >= 300 && res.status < 400) throw new Error('站点要求重定向，请直接填写最终的 HTTPS 地址');
     if (res.status < 200 || res.status >= 300) {
       let error: ErrorBody = {};
@@ -274,8 +301,8 @@ export class PublicSite {
     return res;
   }
 
-  async site(): Promise<Site> {
-    const response = await this.request('site', 'GET');
+  async site(signal?: Cancellation): Promise<Site> {
+    const response = await this.request('site', 'GET', { signal });
     const site = parse<Site>(this.transport.decode(response.data));
     if (!site?.name || typeof site.name !== 'string') throw new Error('这个地址没有返回 Audnext 站点信息');
     if (site.setup_required) throw new Error('站点尚未初始化，请在网页完成初始设置');
@@ -283,7 +310,7 @@ export class PublicSite {
   }
 
   async submit<T>(path: string, body: string): Promise<T> {
-    const response = await this.request(path, 'POST', body);
+    const response = await this.request(path, 'POST', { body });
     return parse<T>(this.transport.decode(response.data) || '{}');
   }
 
@@ -292,7 +319,7 @@ export class PublicSite {
       username: name.trim(), password, device_name: 'Audnext · HarmonyOS', transport: 'web',
       device_id: device, telegram: code === undefined ? undefined : { 'code': bindingCode(code) }, geetest: proof
     };
-    const response = await this.request('auth/login', 'POST', JSON.stringify(data));
+    const response = await this.request('auth/login', 'POST', { body: JSON.stringify(data) });
     const result = parse<LoginResult>(this.transport.decode(response.data));
     const tokens = credentials(this.origin, result, response.setCookies);
     const client = new Client(tokens, this.transport, this.vault);
@@ -349,7 +376,7 @@ export class Client extends PublicSite {
   private async rotate(old: Tokens): Promise<void> {
     try {
       if (old.refreshUntil <= Date.now()) throw new ApiError(401, 'LOCAL_SIGN_IN');
-      const result = await this.request('auth/refresh', 'POST', undefined, undefined, REFRESH + '=' + old.refresh);
+      const result = await this.request('auth/refresh', 'POST', {}, REFRESH + '=' + old.refresh);
       const next = credentials(this.origin, parse<LoginResult>(this.transport.decode(result.data)), result.setCookies);
       if (ownerKey(next) !== this.owner) throw new ApiError(401, 'LOCAL_SIGN_IN');
       if (this.closed) return;
@@ -372,15 +399,16 @@ export class Client extends PublicSite {
     }
   }
 
-  private async authorized(path: string, method: string, body?: string, key?: string, range?: string,
-    limit?: number, ifMatch?: string): Promise<ResponseData> {
+  private async authorized(path: string, method: string, options: RequestOptions = {}): Promise<ResponseData> {
+    const signal = options.signal;
     if (path.startsWith('auth/') && path !== 'auth/logout') throw new Error('此接口不能使用访问凭据');
+    signal?.check();
     const first = this.active();
     if (first.accessUntil <= Date.now() + 30000) await this.refresh(first);
     for (let attempt = 0; attempt < 2; ++attempt) {
       const current = this.active();
       try {
-        const response = await this.request(path, method, body, key, ACCESS + '=' + current.access, range, limit, ifMatch);
+        const response = await this.request(path, method, options, ACCESS + '=' + current.access);
         this.active();
         return response;
       } catch (e) {
@@ -395,32 +423,48 @@ export class Client extends PublicSite {
     throw new ApiError(401, 'LOCAL_SIGN_IN');
   }
 
-  async json<T>(method: string, path: string, body?: string, key?: string): Promise<T> {
-    const res = await this.authorized(path, method, body, key);
+  async json<T>(method: string, path: string, body?: string, key?: string, signal?: Cancellation): Promise<T> {
+    const res = await this.authorized(path, method, { body, key, signal });
     return parse<T>(res.data.byteLength ? this.transport.decode(res.data) : '{}');
   }
 
-  get<T>(path: string): Promise<T> {
-    return this.json<T>('GET', path);
+  get<T>(path: string, signal?: Cancellation): Promise<T> {
+    return this.json<T>('GET', path, undefined, undefined, signal);
   }
 
   async records(id: string): Promise<string> {
-    const res = await this.authorized('me/export/' + safeId(id), 'GET', undefined, undefined, undefined, 16 * 1024 * 1024);
+    const res = await this.authorized('me/export/' + safeId(id), 'GET', { limit: 16 * 1024 * 1024 });
     if (!/^application\/json(?:;|$)/i.test(res.headers['content-type'] ?? '')) throw new Error('站点未返回 JSON 导出文件');
     return this.decode(res.data);
+  }
+
+  async saveAvatar(jpeg: ArrayBuffer, proof?: CaptchaProof, signal?: Cancellation): Promise<string> {
+    if (jpeg.byteLength > 128 * 1024 || jpeg.byteLength < 4 || new DataView(jpeg).getUint16(0) !== 0xffd8) {
+      throw new Error('请使用 128 KiB 以内的 JPEG 头像');
+    }
+    const permit = await this.json<AvatarPermit>('POST', 'me/avatar/authorize',
+      JSON.stringify({ geetest: proof }), undefined, signal);
+    const token = permit.upload_token;
+    if (token !== null && (typeof token !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(token))) {
+      throw new Error('无法确认头像上传权限，请重试');
+    }
+    const response = await this.authorized('me/avatar', 'PUT', {
+      body: jpeg, avatarToken: token ?? undefined, limit: 65536, signal
+    });
+    return safeId(parse<AvatarResult>(this.decode(response.data)).avatar_id);
   }
 
   async artwork(url: string, large: boolean): Promise<ResponseData> {
     const route = /^\/api\/v1\/(me\/avatar|discovery\/avatars)\/[\w-]+$/.test(url) ? url.slice(API.length) :
       mediaPath(url, undefined, 'covers') + (large ? '/480' : '/240');
-    return this.authorized(route, 'GET', undefined, undefined, undefined, 4 * 1024 * 1024);
+    return this.authorized(route, 'GET', { limit: 4 * 1024 * 1024 });
   }
 
-  async media(path: string, limit: number, range?: string, etag?: string): Promise<ResponseData> {
+  async media(path: string, limit: number, range?: string, etag?: string, signal?: Cancellation): Promise<ResponseData> {
     const api = mediaPath(path);
     if (range && !/^bytes=\d+-\d+$/.test(range)) throw new Error('媒体范围无效');
     if (etag && !/^"[\x21\x23-\x7e]+"$/.test(etag)) throw new Error('媒体版本标记无效');
-    return this.authorized(api, 'GET', undefined, undefined, range, limit, etag);
+    return this.authorized(api, 'GET', { range, limit, ifMatch: etag, signal });
   }
 
   decode(data: ArrayBuffer): string {

@@ -39,6 +39,7 @@ interface AlbumArgs {
 export struct DetailPage {
   @Param @Require item: string;
   @Param @Require data: Books;
+  @Param generation: number = 0;
   @Local book?: Book;
   @Local time?: BookClock;
   @Local error: string = '';
@@ -56,6 +57,7 @@ export struct DetailPage {
 
   private overview: Scroller = new Scroller();
   private dead = false;
+  private serial = 0;
 
   private prior = 0;
   private introY = 0;
@@ -68,27 +70,36 @@ export struct DetailPage {
     this.dead = true;
   }
 
+  @Monitor('generation')
+  resumed(): void {
+    if (!this.dead && this.data === r.books) this.load();
+  }
+
   private async load(): Promise<void> {
     const api = r.client!;
+    const id = ++this.serial;
     this.error = '';
     try {
       const path = 'items/' + safeId(this.item);
-      const cached = r.downloads?.cached(this.item);
       let result: Book;
       let offline = false;
       try {
-        if (!r.connected && cached) throw new NetworkError();
+        if (!r.connected && r.local(this.item)) throw new NetworkError();
         result = await api.get<Book>(path);
       } catch (e) {
-        if (!cached || !(e instanceof NetworkError || e instanceof ApiError && e.status >= 500)) throw e as Error;
+        if (r.client !== api || this.dead || id !== this.serial) return;
+        if (!(e instanceof NetworkError || e instanceof ApiError && e.status >= 500)) throw e as Error;
+        const cached = r.downloads?.cached(this.item);
+        if (!cached) throw e as Error;
         result = cached;
         offline = true;
       }
-      if (this.dead || r.client !== api) return;
+      if (this.dead || r.client !== api || id !== this.serial) return;
       if (result.item_id !== this.item || !result.title) throw new Error('书目信息不匹配');
-      if (!offline) r.grant(result);
       this.ink = coverTint(result.title);
-      if (result.timeline) this.time = new BookClock(result.timeline);
+      this.time = result.timeline ? new BookClock(result.timeline) : undefined;
+      if (!offline) r.grant(result);
+      this.at = 0;
       const local = r.journal?.recent(this.item);
       if (local?.position.media_version_id === result.media_version_id && local) this.at = local.position.book_ms;
       this.book = result;
@@ -98,12 +109,18 @@ export struct DetailPage {
       }
       this.loadMarks();
       api.get<ServerProgress>(path + '/progress').then((value: ServerProgress) => {
-        if (this.dead || local?.pending) return;
+        if (this.dead || id !== this.serial || local?.pending || r.client !== api) return;
         if (value.position?.media_version_id === result.media_version_id) this.at = value.position?.book_ms ?? 0;
         else this.at = 0;
       }).catch(() => {});
     } catch (e) {
-      if (!this.dead) this.error = explain(e as Error);
+      if (this.dead || r.client !== api || id !== this.serial) return;
+      r.grants.delete(this.item);
+      if (e instanceof ApiError && [401, 403, 404, 410].includes(e.status)) {
+        this.book = undefined;
+        this.time = undefined;
+      }
+      this.error = explain(e as Error);
     }
   }
 
@@ -351,7 +368,7 @@ export struct DetailPage {
                   ForEach($$.book.tags!, (tag: string) => {
                     Text(tag).fontSize(13).fontColor(r.p.primary).padding({ top: 7, bottom: 7, left: 12, right: 12 })
                       .backgroundColor(r.p.selected).borderRadius(24)
-                  })
+                  }, (tag: string, i: number) => tag + '/' + i)
                 }
               }.width('100%').align(Alignment.Start).scrollable(ScrollDirection.Horizontal)
                 .scrollBar(BarState.Off).margin({ top: 12 })

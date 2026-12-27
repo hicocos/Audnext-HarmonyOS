@@ -15,10 +15,20 @@ export function logoutButton() {
 export struct ProfilePage {
   @Param @Require profile: Profile;
   @Local portrait?: Artwork;
+  private ticket = 0;
 
   aboutToAppear(): void {
+    this.refresh();
+  }
+
+  @Monitor('profile')
+  refresh(): void {
     const id = this.profile.account.avatar_id;
-    if (id) r.art?.load('/api/v1/me/avatar/' + id, false).then((image?: Artwork) => { this.portrait = image; });
+    const ticket = ++this.ticket;
+    if (!id) this.portrait = undefined;
+    else r.art?.load('/api/v1/me/avatar/' + id, false).then((image?: Artwork) => {
+      if (ticket === this.ticket) this.portrait = image;
+    });
   }
 
   @Builder
@@ -32,6 +42,7 @@ export struct ProfilePage {
             .fontColor(r.p.onPrimary).fontSize(23).fontWeight(FontWeight.Bold)
         }
       }.width(58).height(58).borderRadius(29).backgroundColor(r.p.primary).clip(true)
+        .accessibilityText('设置头像').onClick(() => r.go('avatar'))
       Column({ space: 5 }) {
         Text(this.profile.account.username).maxLines(1).fontSize(20).fontWeight(FontWeight.Bold)
           .fontColor(r.p.dark ? '#C5F5E8' : '#043D33').textOverflow({ overflow: TextOverflow.Ellipsis })
@@ -56,7 +67,8 @@ export struct ProfilePage {
           Column() {
             navRow({ icon: $r('app.media.ic_history'), name: '收听历史', tap: () => r.go('history') })
             navRow({ icon: $r('app.media.ic_bar_chart'), name: '听书统计', tap: () => r.go('stats') })
-            navRow({ icon: $r('app.media.ic_calendar_month'), name: '收听足迹', tap: () => r.go('journal') })
+            navRow({ icon: $r('app.media.ic_calendar_month'), name: '收听足迹', tap: () => r.go('journal'),
+              detail: r.books?.dailyGoal ? '目标 ' + r.books.dailyGoal + ' 分钟' : '' })
             navRow({ icon: $r('app.media.ic_bookmarks'), name: '书签汇总', tap: () => r.go('marks') })
             if (r.showDownloads) {
               navRow({ icon: $r('app.media.ic_offline_pin'), name: r.mayDownload ? '离线下载' : '本机副本',

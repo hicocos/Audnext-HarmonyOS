@@ -1,3 +1,4 @@
+import { Cancellation, Cancelled } from './Cancel';
 import { Book, MediaResource, Playback, Point, Session, Site, ensurePlayable } from './Models';
 import { ApiError, Client, mediaPath, NetworkError, safeId } from './Site';
 import { Services, Store } from './Store';
@@ -28,6 +29,12 @@ export interface SkipSettings {
   revision: number;
   intro_seconds: number;
   outro_seconds: number;
+}
+
+export function validSkip(value: SkipSettings, item: string): boolean {
+  return value?.item_id === item && Number.isSafeInteger(value.revision) && value.revision >= 0 &&
+    [value.intro_seconds, value.outro_seconds].every(seconds =>
+      Number.isInteger(seconds) && seconds >= 0 && seconds <= 180);
 }
 
 export function skipTarget(time: BookClock, ms: number, skip: SkipSettings): number | undefined {
@@ -128,7 +135,19 @@ export class PlaybackApi {
     return 'playback/sessions/' + safeId(session.session_id);
   }
 
-  private async retry<T>(send: () => Promise<T>): Promise<T> {
+  savedSkip(item: string): SkipSettings | undefined {
+    const value = this.db.read<SkipSettings>(this.client.owner, 'skip', item);
+    if (value && validSkip(value, item)) return value;
+    return undefined;
+  }
+
+  saveSkip(value: SkipSettings): void {
+    if (!validSkip(value, value.item_id)) throw new Error('站点返回的片头片尾设置无效');
+    this.db.write(this.client.owner, 'skip', value.item_id, value);
+  }
+
+  private async retry<T>(send: () => Promise<T>, signal?: Cancellation): Promise<T> {
+    signal?.check();
     try {
       return await send();
     } catch (e) {
@@ -137,7 +156,9 @@ export class PlaybackApi {
         if (e.retryAfter > 12 || (e.status === 429 && !e.retryAfter)) throw e;
         delay = Math.max(1000, e.retryAfter * 1000);
       } else if (!(e instanceof NetworkError)) throw e;
-      await this.system.wait(delay);
+      const wait = this.system.wait(delay);
+      await (signal ? signal.watch(wait) : wait);
+      signal?.check();
       return send();
     }
   }
@@ -157,7 +178,8 @@ export class PlaybackApi {
     }
   }
 
-  async create(book: Book, site: Site, formats: Format[], mode: string = 'auto', start?: number): Promise<Playback> {
+  async create(book: Book, site: Site, formats: Format[], mode: string = 'auto', start?: number,
+    signal?: Cancellation): Promise<Playback> {
     const clock = new BookClock(ensurePlayable(book, site));
     const version = clock.data.media_version_id;
     const body = JSON.stringify({
@@ -170,7 +192,7 @@ export class PlaybackApi {
     const ticket: Ticket = { key, body };
     this.db.write(this.client.owner, 'open', key, ticket);
     try {
-      const result = await this.retry(() => this.client.json<Playback>('POST', 'playback/sessions', body, key));
+      const result = await this.retry(() => this.client.json<Playback>('POST', 'playback/sessions', body, key, signal), signal);
       validateSession(result.session, this.client.deviceId, book.item_id, version);
       validateTarget(result, result.session);
       if (!samePoint(result.position, result.session.start_position)) throw new Error('会话起点不匹配');
@@ -184,26 +206,28 @@ export class PlaybackApi {
       if (e instanceof ApiError && e.status >= 400 && e.status < 500 && e.status !== 408) {
         this.db.remove(this.client.owner, 'open', key);
       } else {
-        try {
-          await this.client.json<object>('POST', 'playback/sessions/cancel-creation', body, key);
-          this.db.remove(this.client.owner, 'open', key);
-        } catch {
-          // Leave the exact creation request on disk to reclaim its slot on launch.
-        }
+        // Keep the original idempotency key until cancellation is acknowledged. Never hold the
+        // next user action behind a background attempt to reclaim a cancelled creation.
+        const cancel = this.client.json<object>('POST', 'playback/sessions/cancel-creation', body, key)
+          .then(() => this.db.remove(this.client.owner, 'open', key)).catch(() => {});
+        if (!(e instanceof Cancelled)) await cancel;
       }
       throw e;
     }
   }
 
-  async ready(first: Playback, current: () => boolean, status: (message: string) => void): Promise<Playback> {
+  async ready(first: Playback, current: () => boolean, status: (message: string) => void,
+    signal?: Cancellation): Promise<Playback> {
     let value = first;
     while (value.state === 'preparing') {
       status(value.mode === 'remux' ? '正在准备音轨' : '服务器正在转码');
-      await this.system.wait(clamp(value.retry_after_seconds ?? 1, 1, 120) * 1000);
+      if (!current()) throw new Cancelled();
+      const wait = this.system.wait(clamp(value.retry_after_seconds ?? 1, 1, 120) * 1000);
+      await (signal ? signal.watch(wait) : wait);
       if (!current()) throw new Error('已取消播放');
       if (Date.parse(value.session.active_until) <= Date.now() + 15000) await this.renew(value.session);
       const url = this.path(first.session) + '/playback?target_id=' + safeId(first.target_id);
-      value = await this.retry(() => this.client.get<Playback>(url));
+      value = await this.retry(() => this.client.get<Playback>(url, signal), signal);
       validateTarget(value, first.session, first.target_id);
     }
     if (value.state !== 'ready' || !current()) throw new Error('音频暂不可用');
@@ -228,30 +252,32 @@ export class PlaybackApi {
     }
   }
 
-  async select(session: Session, point: Point, ifTarget?: string, transcode: boolean = false): Promise<Playback> {
+  async select(session: Session, point: Point, ifTarget?: string, transcode: boolean = false,
+    signal?: Cancellation): Promise<Playback> {
     const key = this.system.id();
     const body = selection(session, point, ifTarget, transcode);
-    const send = (): Promise<Playback> => this.client.json<Playback>('POST', this.path(session) + '/playback', body, key);
+    const send = (): Promise<Playback> => this.client.json<Playback>('POST', this.path(session) + '/playback', body, key, signal);
     let result: Playback;
     try {
-      result = await this.retry(send);
+      result = await this.retry(send, signal);
     } catch (e) {
       if (!(e instanceof ApiError) || e.code !== 'SESSION_SUSPENDED') throw e;
       await this.renew(session);
-      result = await this.retry(send);
+      result = await this.retry(send, signal);
     }
     validateTarget(result, session);
     if (!samePoint(result.position, point)) throw new Error('选轨位置已变化');
     return result;
   }
 
-  async close(session: Session): Promise<void> {
+  async close(session: Session, defer: boolean = false): Promise<void> {
     this.db.transaction(() => {
       this.journal.markClosing(session.branch_id);
       for (const ticket of this.db.list<Ticket>(this.client.owner, 'open')) {
         if (ticket.session?.session_id === session.session_id) this.db.remove(this.client.owner, 'open', ticket.key);
       }
     });
+    if (defer) return;
     try {
       await this.client.json<Session>('POST', this.path(session) + '/close');
     } catch (e) {

@@ -7,7 +7,7 @@ import { r } from '../model/Reader';
 import { rates } from '../platform/HarmonyOutput';
 import { randomId } from '../platform/Network';
 import { action, caption, glyph, pill } from './Theme';
-import { failure, hint, link, loading, navRow, section, switchRow } from './Common';
+import { failure, hint, link, loading, navRow, section, Segments, switchRow } from './Common';
 import { option, ReaderSheet } from './Drawer';
 import { Chapters } from './Chapters';
 
@@ -56,7 +56,7 @@ export function playbackChoices(reopen: boolean = false) {
         r.player?.open(r.audio.book.item_id, r.audio.position, r.audio.playing || !!r.audio.error, 'online');
       }
     }, detail: modeNotes[i] })
-  })
+  }, (mode: string) => mode)
 }
 
 @Builder
@@ -73,11 +73,20 @@ export function speedChoices() {
   }.width('100%')
 }
 
+@Builder
+export function fadeOptions() {
+  Text('睡眠定时结束前淡出').fontSize(14).fontColor(r.p.muted).margin(9)
+  Segments({ labels: ['关闭', '10 秒', '30 秒', '60 秒', '120 秒'], index: [0, 10, 30, 60, 120].indexOf(r.prefs.fade),
+    choose: (i: number) => r.settings(p => { p.fade = [0, 10, 30, 60, 120][i]; }) })
+  Row().height(9)
+}
+
 @ComponentV2
 export struct PlayerPanel {
   @Param @Require state: NowPlaying;
   @Param @Require panel: string;
-  @Local minutes: string = '20';
+  @Local minutes: string = String(r.prefs.lastTimer);
+  @Local numberOfChapters: string = '3';
   @Local marks: Bookmark[] = [];
   @Local issue: string = '';
   @Local fetching: boolean = false;
@@ -148,6 +157,7 @@ export struct PlayerPanel {
   }
 
   private timer(minutes: number, chapters: number = 0): void {
+    if (minutes) r.settings(p => { p.lastTimer = minutes; });
     r.player?.sleep(minutes, chapters);
     r.seconds = Math.round(minutes * 60);
     r.panel = '';
@@ -165,12 +175,19 @@ export struct PlayerPanel {
         link({ label: '关闭定时', tap: () => this.timer(0), color: r.p.danger })
       }.width('100%')
       if (this.state.timerAt) {
+        switchRow({ title: '到时播完本章再停', checked: r.prefs.finishChapter,
+          toggle: (v: boolean) => r.settings(p => { p.finishChapter = v; }) })
         Row({ space: 9 }) {
           ForEach([5, 10, 15], (m: number) => {
-            Button('延长 ' + m + ' 分钟').fontSize(13).layoutWeight(1).fontColor(r.p.primary)
-              .backgroundColor(r.p.selected).onClick(() => this.timer(Math.ceil(r.seconds / 60) + m))
-          })
+            Button('+ ' + m + ' 分钟').fontSize(14).layoutWeight(1).fontColor(r.p.primary)
+              .backgroundColor(r.p.selected).onClick(() => {
+                r.player?.extendTimer(m);
+                r.seconds += m * 60;
+              })
+          }, (m: number) => String(m))
         }.width('100%')
+      } else if (this.state.timerEnd < this.state.duration) {
+        link({ label: '再听一章', tap: () => r.player?.extendTimer(0) })
       }
     }
     section({ title: '按时间' })
@@ -178,7 +195,7 @@ export struct PlayerPanel {
       ForEach([15, 30, 60], (m: number) => {
         Button(m + ' 分钟').fontSize(15).layoutWeight(1).fontColor(r.p.primary)
           .backgroundColor(r.p.selected).height(45).onClick(() => this.timer(m))
-      })
+      }, (m: number) => String(m))
     }.width('100%')
     Row({ space: 9 }) {
       TextInput({ text: this.minutes, placeholder: '自定分钟数' }).fontSize(16).fontColor(r.p.ink).layoutWeight(1)
@@ -187,19 +204,42 @@ export struct PlayerPanel {
       Text('分钟').fontColor(r.p.muted).fontSize(14)
       pill({ text: '开始定时', icon: $r('app.media.ic_timer'), p: r.p, tap: () => {
         const minutes = Number(this.minutes);
-        if (minutes >= 1 && minutes <= 720) this.timer(minutes);
-        else r.message('请输入 1 到 720 分钟');
+        if (Number.isInteger(minutes) && minutes >= 1 && minutes <= 360) this.timer(minutes);
+        else r.message('请输入 1 到 360 分钟');
       } })
     }.width('100%').margin({ top: 12 })
+    fadeOptions()
+    switchRow({ title: '睡前模式', checked: r.prefs.bedtime, toggle: (v: boolean) => r.settings(p => { p.bedtime = v; }) })
     section({ title: '按章节' })
-    ForEach([1, 2, 3, 5], (n: number) => {
-      navRow({ icon: $r('app.media.ic_bedtime'), name: n === 1 ? '本章结束后暂停' : '听完 ' + n + ' 章后暂停',
-        tap: () => this.timer(0, n), detail: '', tint: '', arrow: false })
-    })
+    caption({ text: this.state.repeatA >= 0 ? '按章定时将结束片段复听。' : '含当前章', color: r.p.muted })
+    Row({ space: 7 }) {
+      ForEach([1, 2, 3, 5], (n: number) => {
+        Button(n === 1 ? '本章' : n + ' 章').fontSize(15).layoutWeight(1).fontColor(r.p.primary)
+          .backgroundColor(r.p.selected).height(45).onClick(() => this.timer(0, n))
+      }, (n: number) => String(n))
+    }.width('100%').margin({ top: 8 })
+    Row({ space: 9 }) {
+      TextInput({ text: this.numberOfChapters, placeholder: '自定章节数' }).fontSize(16).fontColor(r.p.ink).layoutWeight(1)
+        .type(InputType.Number).maxLength(2).backgroundColor(r.p.light).height(46)
+        .onChange((text: string) => { this.numberOfChapters = text; })
+      Text('章').fontColor(r.p.muted).fontSize(14)
+      pill({ text: '听完暂停', icon: $r('app.media.ic_bedtime'), p: r.p, tap: () => {
+        const count = Number(this.numberOfChapters);
+        if (Number.isInteger(count) && count >= 1 && count <= 99) this.timer(0, count);
+        else r.message('请输入 1 到 99 章');
+      } })
+    }.width('100%').margin({ top: 12 })
   }
 
   @Builder
   clipOptions() {
+    section({ title: '复听次数' })
+    Segments({ labels: ['2 次', '3 次', '5 次', '10 次', '无限'], index: [2, 3, 5, 10, 0].indexOf(r.prefs.repeatCount),
+      choose: (i: number) => {
+        const count = [2, 3, 5, 10, 0][i];
+        r.settings(p => { p.repeatCount = count; });
+        if (this.state.repeatB >= 0) r.player?.repeat(this.state.repeatA, this.state.repeatB, count);
+      } })
     Text('当前进度  ' + clock(this.state.position)).width('100%').fontColor(r.p.muted).fontSize(15)
       .margin({ top: 10, bottom: 12 })
     navRow({ icon: $r('app.media.ic_my_location'), name: '设为起点 A', tap: () => r.player?.repeat(this.state.position),
@@ -210,7 +250,7 @@ export struct PlayerPanel {
         return;
       }
       try {
-        r.player?.repeat(this.state.repeatA, this.state.position);
+        r.player?.repeat(this.state.repeatA, this.state.position, r.prefs.repeatCount);
         r.player?.seek(this.state.repeatA);
         r.panel = '';
       } catch (e) { r.message(explain(e as Error)); }
@@ -219,7 +259,7 @@ export struct PlayerPanel {
       Button('复听前 30 秒').layoutWeight(1).height(47).backgroundColor(r.p.primary).fontColor(r.p.onPrimary)
         .enabled(this.state.position >= 500).onClick(() => {
           const a = Math.max(0, this.state.position - 30000);
-          r.player?.repeat(a, this.state.position);
+          r.player?.repeat(a, this.state.position, r.prefs.repeatCount);
           r.player?.seek(a);
           r.player?.play();
           r.panel = '';

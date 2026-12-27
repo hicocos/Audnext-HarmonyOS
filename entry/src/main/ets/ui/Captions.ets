@@ -50,6 +50,15 @@ export struct CaptionsPage {
     r.awake(false);
   }
 
+  @Monitor('data.subtitleLines')
+  cleared(): void {
+    if (this.data.subtitleLines === 0) {
+      this.document = undefined;
+      this.scope = '';
+      this.update();
+    }
+  }
+
   @Monitor('state')
   update(): void {
     const book = this.state.book;
@@ -121,6 +130,7 @@ export struct CaptionsPage {
     if (!this.proposed) return;
     try {
       this.data.subtitles.save(this.scope, this.proposed);
+      this.data.subtitleLines = this.data.subtitles.total();
       this.document = this.proposed;
       this.proposed = undefined;
       this.current = lineAt(this.document, this.state.position);
@@ -228,7 +238,7 @@ export struct CaptionsPage {
         ForEach(text.cues.slice(0, 4), (cue: Cue, i: number) => {
           Text(clock(cue.start - text.origin) + '　' + cue.text).maxLines(3)
             .fontSize(15).lineHeight(22).fontColor(r.p.ink)
-        })
+        }, (cue: Cue) => String(cue.start) + '/' + cue.text)
       }.padding(15).backgroundColor(r.p.card).borderRadius(19).width('100%').alignItems(HorizontalAlign.Start)
       if (this.document) { caption({ text: '将替换字幕副本，保留原文件。', color: r.p.orange }) }
       Button('使用这份字幕').width('100%').height(47).backgroundColor(r.p.primary).fontColor(r.p.onPrimary)
@@ -434,7 +444,7 @@ export struct CaptionsPage {
         else if (r.panel === 'sentence' && this.document && this.selected >= 0) { this.sentence() }
         else if (r.panel === 'removeText') {
           ConfirmSheet({ title: '移除字幕', label: '移除', description: '保留原文件与音频。', confirm: () => {
-            this.data.subtitles.clear(this.scope);
+            this.data.removeSubtitles(this.scope);
             this.scope = '';
             this.update();
             r.panel = '';

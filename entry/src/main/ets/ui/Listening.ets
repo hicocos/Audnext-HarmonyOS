@@ -258,7 +258,8 @@ export struct ListeningPage {
       Button({ type: ButtonType.Circle }) {
         Stack() {
           glyph({ icon: this.state.error || this.state.message === '已听完' ? $r('app.media.ic_replay') :
-            this.state.playing ? $r('app.media.ic_pause') : $r('app.media.ic_play_arrow'), color: r.pp.onPrimary, size: 34 })
+            this.state.requested || this.state.playing ? $r('app.media.ic_pause') : $r('app.media.ic_play_arrow'),
+            color: r.pp.onPrimary, size: 34 })
           if (this.state.loading) {
             LoadingProgress().width('92%').height('92%').color(r.pp.onPrimary)
           }
@@ -267,7 +268,7 @@ export struct ListeningPage {
         .backgroundColor(r.pp.primary).linearGradient({ angle: 170, colors: [['#29FFFFFF', 0], ['#00FFFFFF', 0.4],
           ['#00FFFFFF', 0.75], ['#18FFFFFF', 1]] })
         .shadow({ radius: 11, offsetY: 4, color: alpha(r.pp.primary, 0.3) })
-        .accessibilityText(this.state.error ? '重试' : this.state.playing ? '暂停' : '播放')
+        .accessibilityText(this.state.error ? '重试' : this.state.requested || this.state.playing ? '暂停' : '播放')
         .onClick(() => { r.player?.toggle(); })
       action({ icon: $r('app.media.ic_fast_forward'), label: '快进 ' + r.prefs.forward + ' 秒', color: r.pp.ink, tap: () => this.jump(true), size: 26 })
       action({ icon: $r('app.media.ic_skip_next'), label: '下一章', color: r.pp.ink, tap: () => { r.player?.chapter(true); }, size: 26 })
@@ -299,7 +300,8 @@ export struct ListeningPage {
         }
         if (this.state.repeatA >= 0) {
           Text('片段复听  ' + clock(this.state.repeatA) + ' – ' +
-            (this.state.repeatB >= 0 ? clock(this.state.repeatB) : '设置终点'))
+            (this.state.repeatB >= 0 ? clock(this.state.repeatB) + ' · ' + this.state.repeatPass + '/' +
+              (this.state.repeatCount || '∞') : '设置终点'))
             .fontSize(14).fontColor(r.pp.primary).padding(5).onClick(() => { r.panel = 'repeat'; })
         }
         if (this.state.error) {
@@ -363,8 +365,15 @@ export struct ListeningPage {
           this.body({ book: this.state.book, chapter: this.state.chapter })
         } else if (this.state.error) {
           failure({ message: this.state.error, retry: () => { r.player?.play(); } })
+        } else if (this.state.message === '已暂停') {
+          Button('继续播放').backgroundColor(r.pp.primary).fontColor(r.pp.onPrimary).margin(32)
+            .onClick(() => { r.player?.play(); })
         } else {
           loading({ label: this.state.message || '正在准备音频' })
+          if (this.state.requested) {
+            Button('暂停').backgroundColor(r.pp.selected).fontColor(r.pp.primary).margin(12)
+              .onClick(() => { r.player?.pause(); })
+          }
         }
       }.width('100%').height('100%').constraintSize({ maxWidth: this.landscape ? 1040 : 520 })
         .padding({ top: r.top, bottom: r.bottom })
