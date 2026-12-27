@@ -1,3 +1,4 @@
+import { soundLight, SoundLight } from '../core/SoundLight';
 import { clearCovers } from '../core/CoverCache';
 import { DesktopCards } from '../platform/Desktop';
 import { CardAction } from '../core/Cards';
@@ -66,6 +67,10 @@ export class Reader {
   @Trace pp: Palette = new Palette();
   @Trace books?: Books;
   @Trace audio: NowPlaying = emptyPlayer();
+  @Trace light?: SoundLight;
+  private lightScope: string = '';
+  private lightTimer = -1;
+  private lightTime = 0;
   @Trace trackFavorite?: FavoriteState;
   private favorites?: TrackFavorites;
   @Trace individualSpeed?: number;
@@ -343,7 +348,37 @@ export class Reader {
     this.updateDesktop();
   }
 
+  private updateLight(): void {
+    const output = this.output;
+    const state = this.audio;
+    const top = this.routes[this.routes.length - 1];
+    const active = output && this.visible && state.book && state.playing && !state.loading && !state.error &&
+      this.p.clear && this.p.move && this.prefs.soundLight && top?.name !== 'captions' &&
+      !(this.prefs.bedtime && (this.expanded || this.beside));
+    const scope = active ? state.book!.item_id + '/' + state.book!.media_version_id : '';
+    if (this.lightScope === scope) return;
+    this.lightScope = scope;
+    clearTimeout(this.lightTimer);
+    this.light = undefined;
+    this.lightTime = 0;
+    if (!output) return;
+    if (!scope) {
+      output.onLevels = undefined;
+      return;
+    }
+    output.onLevels = (values: number[], volume: number, pcm: boolean) => {
+      if (this.output !== output || this.lightScope !== scope) return;
+      const now = Date.now();
+      if (now >= this.lightTime && now - this.lightTime < 46) return;
+      this.lightTime = now;
+      this.light = soundLight(this.light, values, volume, pcm);
+      clearTimeout(this.lightTimer);
+      this.lightTimer = setTimeout(() => { this.light = undefined; }, 360);
+    };
+  }
+
   private bars(): void {
+    this.updateLight();
     const p = this.expanded ? this.pp : this.p;
     const artwork = !this.expanded && this.routes[this.routes.length - 1]?.name === 'detail';
     this.mainWindow?.setWindowSystemBarProperties({
@@ -802,6 +837,7 @@ export class Reader {
       this.trackFavorite = favorite;
     }
     this.controls?.update(this.audio, favorite);
+    this.updateLight();
     this.updateDesktop();
   }
 
@@ -965,6 +1001,7 @@ export class Reader {
   leave(logout: boolean, keepActive: boolean = false): Promise<void> {
     if (this.detaching) return this.detaching;
     this.closing = true;
+    this.updateLight();
     this.identityRead++;
     this.detaching = this.releaseAccount(logout, keepActive).finally(() => {
       this.closing = false;
@@ -1068,6 +1105,7 @@ export class Reader {
 
   background(): void {
     this.foreground = false;
+    this.updateLight();
     if (this.panel === 'newRelease' && !this.savingUpdate) this.panel = '';
     this.sync?.flush().catch(() => {});
   }
@@ -1080,6 +1118,7 @@ export class Reader {
     this.readNotifications();
     this.readMotion();
     if (moving !== this.systemMotion) this.appearance();
+    this.updateLight();
     this.localNetwork?.refresh();
     this.connected = this.stationNetwork() !== 'offline';
     this.lastNetworkCheck = Date.now();

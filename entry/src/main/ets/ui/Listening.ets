@@ -1,3 +1,4 @@
+import { SoundBars, CoverHalo } from './SoundLight';
 import { Book, Chapter, Bookmark, people } from '../core/Models';
 import { clock, clamp, percent } from '../core/Timeline';
 import { NowPlaying } from '../core/Player';
@@ -140,8 +141,12 @@ export struct ListeningPage {
         if (r.pp.glass) {
           Row().width(31).height(4).borderRadius(3).backgroundColor(alpha(r.pp.ink, 0.32))
         }
-        Text(this.heading()).fontSize(r.pp.glass ? 14 : 16).fontWeight(600).fontColor(r.pp.ink)
-          .textAlign(TextAlign.Center).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+        Row({ space: 5 }) {
+          if (this.state.playing && r.pp.clear && !r.prefs.bedtime) { SoundBars({ ink: r.pp.primary }) }
+          Text(this.heading()).fontSize(r.pp.glass ? 14 : 16).fontWeight(600).fontColor(r.pp.ink)
+            .textAlign(TextAlign.Center).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+            .constraintSize({ maxWidth: '84%' })
+        }.width('100%').justifyContent(FlexAlign.Center)
       }.layoutWeight(1).padding({ top: 6, bottom: 6, left: 6, right: 6 }).onClick(() => {
         if (this.state.book) r.go('detail', this.state.book.item_id);
       })
@@ -161,6 +166,7 @@ export struct ListeningPage {
     Stack() {
       Cover({ book: $$.book, large: true, radius: 21, onInk: (color: string) => { this.ink = color; } })
         .width('100%').height('100%')
+      if (r.pp.clear && !r.prefs.bedtime) { CoverHalo({ ink: this.ink }) }
       if (r.prefs.bedtime) {
         Row().width('100%').height('100%').borderRadius(21).backgroundColor('#73000000')
       }

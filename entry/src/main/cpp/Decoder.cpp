@@ -59,7 +59,7 @@ public:
     void stop() override;
     bool configure(const Configuration &options) override;
     bool play(bool audible) override;
-    AudioState inspect() override;
+    AudioState inspect(bool meter) override;
 
 private:
     std::string uri_;
@@ -79,6 +79,7 @@ private:
     std::atomic<bool> skip_{false}, configured_{false}, closed_{false}, failed_{false}, muted_{true};
     std::atomic<bool> ready_{false}, done_{false}, starved_{false};
     std::atomic<unsigned int> interrupts_{0};
+    std::atomic<bool> meter_{false};
     std::atomic<int64_t> drainedAt_{0};
     std::mutex packets_, control_;
     std::condition_variable available_;
@@ -149,13 +150,15 @@ bool Stream::play(bool audible)
     return OH_AudioRenderer_Pause(renderer_) == AUDIOSTREAM_SUCCESS;
 }
 
-AudioState Stream::inspect()
+AudioState Stream::inspect(bool meter)
 {
     AudioState result;
+    meter_.store(meter, std::memory_order_relaxed);
     result.events = interrupts_.exchange(0);
     if (cancelled()) result.status = AudioState::Error;
     else if (ready_) {
         result.position = std::max(seekUs_, audio_->position()) / 1000;
+        if (meter) result.levels = audio_->levels();
         const auto ended = drainedAt_.load();
         if (ended > 0 && nowMillis() - ended >= 160) result.status = AudioState::Completed;
         else if (starved_ && !done_) result.status = AudioState::Buffering;
@@ -177,7 +180,8 @@ int32_t Stream::write(void *target, int32_t length)
         std::memset(target, 0, length);
         return 0;
     }
-    const size_t read = audio_->render(static_cast<int16_t *>(target), frames);
+    const size_t window = meter_.load(std::memory_order_relaxed) ? static_cast<size_t>(rate_ / 40) : 0;
+    const size_t read = audio_->render(static_cast<int16_t *>(target), frames, window);
     starved_ = read < frames && !done_;
     if (done_ && !audio_->buffered() && !drainedAt_.load()) drainedAt_ = nowMillis();
     return 0;

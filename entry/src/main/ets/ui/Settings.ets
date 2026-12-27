@@ -59,6 +59,10 @@ export function appearanceOptions() {
       checked: r.prefs.solid, toggle: (v: boolean) => r.settings(p => { p.solid = v; }) })
     switchRow({ title: '减弱动效', note: '关闭玻璃的弹性和跟手高光',
       checked: r.prefs.reduce, toggle: (v: boolean) => r.settings(p => { p.reduce = v; }) })
+    if (!r.prefs.reduce && !r.prefs.solid) {
+      switchRow({ title: '播放时的声音光效', checked: r.prefs.soundLight,
+        toggle: (v: boolean) => r.settings(p => { p.soundLight = v; }) })
+    }
   }
   Row().height(10)
   Segments({ labels: ['跟随系统', '浅色', '深色'], index: r.prefs.mode,

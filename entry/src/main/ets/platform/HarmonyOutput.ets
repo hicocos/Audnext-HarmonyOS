@@ -34,6 +34,39 @@ function playbackSpeed(rate: number): media.PlaybackSpeed {
 
 export class HarmonyOutput implements AudioOutput {
   private current?: media.AVPlayer;
+  private observer?: (levels: number[], volume: number, pcm: boolean) => void;
+  private observed?: media.AVPlayer;
+  private systemLevels?: (levels: number[]) => void;
+
+  set onLevels(listener: ((levels: number[], volume: number, pcm: boolean) => void) | undefined) {
+    this.observer = listener;
+    this.observe();
+  }
+
+  private observe(): void {
+    const av = this.current;
+    if (this.pcm) {
+      this.pcm.meter = this.observer ? (levels: number[]) => this.observer?.(levels, this.level(), true) : undefined;
+    }
+    if (deviceInfo.sdkApiVersion < 13) return;
+    if (this.observed && (!this.observer || this.observed !== av)) {
+      try { this.observed.off('amplitudeUpdate', this.systemLevels); } catch {}
+      this.observed = undefined;
+      this.systemLevels = undefined;
+    }
+    if (!this.observer || !av || av === this.observed) return;
+    try {
+      this.systemLevels = (levels: number[]) => {
+        if (this.current === av && Array.isArray(levels) && levels.length) this.observer?.(levels, this.level(), false);
+      };
+      av.on('amplitudeUpdate', this.systemLevels);
+      this.observed = av;
+    } catch {
+      // Optional renderer event. Keep the static equalizer on older devices.
+      this.systemLevels = undefined;
+    }
+  }
+
   private loop: Loopback;
   private store: AudioFiles;
   private file?: fs.File;
@@ -114,6 +147,7 @@ export class HarmonyOutput implements AudioOutput {
         this.applyVolume();
       }, failed);
       this.pcm = output;
+      this.observe();
       this.problem = failed;
       try {
         await output.start(url, this.file?.fd ?? -1, source.length_bytes ?? 0, offset, this.preset, this.skip,
@@ -134,6 +168,7 @@ export class HarmonyOutput implements AudioOutput {
     if (id !== this.generation) await av.release().catch(() => {});
     check();
     this.current = av;
+    this.observe();
     const valid = (): boolean => this.current === av && id === this.generation;
     av.on('timeUpdate', (ms: number) => {
       if (valid()) events.time(ms);
@@ -386,6 +421,7 @@ export class HarmonyOutput implements AudioOutput {
     const file = this.file;
     this.file = undefined;
     this.current = undefined;
+    this.observe();
     this.loop.stop();
     if (av) await av.release().catch(() => {});
     await this.applyPolicy(false);

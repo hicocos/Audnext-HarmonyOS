@@ -1,3 +1,4 @@
+import { DockReflection } from './SoundLight';
 import { Book } from '../core/Models';
 import { r } from '../model/Reader';
 import { alpha, Glass, glyph } from './Theme';
@@ -78,6 +79,9 @@ export struct Dock {
           this.tab(3, '书架', $r('app.media.ic_library_books'), $r('app.media.ic_library_books_filled'))
           this.tab(4, '我的', $r('app.media.ic_person'), $r('app.media.ic_person_filled'))
         }.width('100%').height('100%').onAreaChange((_a: Area, b: Area) => { this.span = Number(b.width); })
+        if (r.p.clear && r.p.move && r.prefs.soundLight && r.audio.playing) {
+          DockReflection()
+        }
       }.width('100%').constraintSize({ maxWidth: r.p.glass ? 600 : 720 }).height(r.p.glass ? 65 : 68)
         .padding(5).attributeModifier(new Glass(r.p, r.p.glass ? 38 : 0,
           r.p.clear ? (r.p.dark ? '#A0162D2C' : '#70FFFFFF') : r.p.surface, 24))

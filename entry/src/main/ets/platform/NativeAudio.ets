@@ -1,7 +1,9 @@
+import { unpackLevels } from '../core/SoundLight';
 import engine from 'libaudnext.so';
 import { OutputEvents } from '../core/Player';
 
 export class NativeAudio {
+  meter?: (levels: number[]) => void;
   private handle?: object;
   private events: OutputEvents;
   private timer = -1;
@@ -61,7 +63,7 @@ export class NativeAudio {
   private poll(): void {
     if (!this.handle || this.stopped) return;
     try {
-      const state = engine.inspect(this.handle);
+      const state = engine.inspect(this.handle, !!this.meter && this.playing);
       if (state.status < 0) throw new Error('原生解码中断');
       // The first six interrupt bits are OH_AudioInterrupt_Hint, bit 6 is device removal.
       if ((state.events & 64) !== 0) this.events.interrupt('disconnect');
@@ -83,6 +85,9 @@ export class NativeAudio {
         return;
       }
       this.starvedAt = 0;
+      if (this.meter && state.older !== undefined && state.newer !== undefined) {
+        this.meter(unpackLevels(state.older, state.newer));
+      }
       this.events.time(state.position);
       if (state.status === 3) {
         this.stopped = true;
@@ -100,6 +105,7 @@ export class NativeAudio {
     this.cancel = undefined;
     if (this.handle) engine.close(this.handle);
     this.handle = undefined;
+    this.meter = undefined;
     this.stopped = true;
   }
 }

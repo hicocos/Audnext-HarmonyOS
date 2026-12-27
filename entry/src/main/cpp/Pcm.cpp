@@ -51,16 +51,35 @@ bool AudioQueue::write(Sample sample, int64_t positionUs)
     return true;
 }
 
-size_t AudioQueue::render(int16_t *target, size_t frames)
+size_t AudioQueue::render(int16_t *target, size_t frames, size_t meterWindow)
 {
     const auto tail = tail_.load(std::memory_order_relaxed);
     const size_t ready = std::min<size_t>(frames, head_.load(std::memory_order_acquire) - tail);
     int64_t position = 0;
+    if (!meterWindow && (samples_ || levels_.load(std::memory_order_relaxed))) {
+        samples_ = 0;
+        squares_ = 0;
+        levels_.store(0, std::memory_order_relaxed);
+    }
     for (size_t i = 0; i < ready; ++i) {
         const auto &entry = ring_[(tail + i) % ring_.size()];
         *target++ = entry.sample.left;
         if (channels_ == 2) *target++ = entry.sample.right;
         position = entry.position;
+        if (meterWindow) {
+            const int left = entry.sample.left;
+            const int right = entry.sample.right;
+            squares_ += static_cast<uint64_t>(left * left);
+            if (channels_ == 2) squares_ += static_cast<uint64_t>(right * right);
+            if (++samples_ >= meterWindow) {
+                const auto rms = std::sqrt(static_cast<double>(squares_) / (samples_ * channels_));
+                const auto value = static_cast<uint64_t>(std::min(255.0, rms * (255.0 / 32768.0) + 0.5));
+                const auto previous = levels_.load(std::memory_order_relaxed);
+                levels_.store((previous << 8) | value, std::memory_order_relaxed);
+                squares_ = 0;
+                samples_ = 0;
+            }
+        }
     }
     if (ready) {
         positionUs_.store(position, std::memory_order_release);

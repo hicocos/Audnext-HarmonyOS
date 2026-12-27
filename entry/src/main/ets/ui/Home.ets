@@ -1,3 +1,4 @@
+import { SoundBars } from './SoundLight';
 import { offlineTitles } from '../core/Orders';
 import { elapsed } from '../core/History';
 import { Book, Home, people } from '../core/Models';
@@ -126,7 +127,8 @@ export struct HomePage {
         .onClick(() => r.go('detail', $$.book.item_id))
       Column({ space: 7 }) {
         Row({ space: 5 }) {
-          if ($$.resume) { glyph({ icon: $r('app.media.ic_graphic_eq'), color: r.p.primary, size: 17 }) }
+          if ($$.resume && active($$.book)) { SoundBars({ ink: r.p.primary, fallback: true }) }
+          else if ($$.resume) { glyph({ icon: $r('app.media.ic_graphic_eq'), color: r.p.primary, size: 17 }) }
           Text($$.resume ? (active($$.book) ? '正在收听' : '上次听到') : '新书上架')
             .fontColor(r.p.primary).fontSize(13).fontWeight(600).lineHeight(20)
         }

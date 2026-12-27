@@ -100,12 +100,13 @@ napi_value play(napi_env env, napi_callback_info info)
 
 napi_value inspect(napi_env env, napi_callback_info info)
 {
-    size_t n = 1;
-    napi_value arg;
-    napi_get_cb_info(env, info, &n, &arg, nullptr, nullptr);
-    auto handle = n == 1 ? unwrap(env, arg) : nullptr;
-    if (!handle) return fail(env);
-    const AudioState state = (*handle)->inspect();
+    size_t n = 2;
+    napi_value args[2];
+    napi_get_cb_info(env, info, &n, args, nullptr, nullptr);
+    auto handle = n >= 1 ? unwrap(env, args[0]) : nullptr;
+    bool meter = false;
+    if (!handle || (n == 2 && napi_get_value_bool(env, args[1], &meter) != napi_ok)) return fail(env);
+    const AudioState state = (*handle)->inspect(meter);
     napi_value value, result;
     napi_create_object(env, &result);
     napi_create_int32(env, state.status, &value);
@@ -114,6 +115,12 @@ napi_value inspect(napi_env env, napi_callback_info info)
     napi_set_named_property(env, result, "position", value);
     napi_create_uint32(env, state.events, &value);
     napi_set_named_property(env, result, "events", value);
+    if (meter) {
+        napi_create_uint32(env, static_cast<uint32_t>(state.levels >> 32), &value);
+        napi_set_named_property(env, result, "older", value);
+        napi_create_uint32(env, static_cast<uint32_t>(state.levels), &value);
+        napi_set_named_property(env, result, "newer", value);
+    }
     return result;
 }
 

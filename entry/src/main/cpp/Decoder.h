@@ -11,6 +11,7 @@ struct AudioState {
     Status status = Preparing;
     int64_t position = 0;
     unsigned int events = 0;
+    uint64_t levels = 0;
 };
 
 struct Configuration {
@@ -27,6 +28,6 @@ public:
     virtual void stop() = 0;
     virtual bool configure(const Configuration &options) = 0;
     virtual bool play(bool audible) = 0;
-    virtual AudioState inspect() = 0;
+    virtual AudioState inspect(bool meter = false) = 0;
 };
 } // namespace audnext

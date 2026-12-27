@@ -10,6 +10,7 @@ export class Preferences {
   black: boolean = false;
   solid: boolean = false;
   reduce: boolean = false;
+  soundLight: boolean = true;
   bedtime: boolean = false;
   back: number = 15;
   forward: number = 15;
@@ -47,6 +48,7 @@ function shared(target: Preferences, device: Preferences): Preferences {
   target.liquid = device.liquid;
   target.solid = device.solid;
   target.reduce = device.reduce;
+  target.soundLight = device.soundLight;
   target.updates = device.updates;
   return target;
 }

@@ -152,8 +152,23 @@ void streaming()
     std::cout << "PASS 500000 frames concurrently decoded and rendered in order\n";
 }
 
+void levels()
+{
+    AudioQueue meter(12, 2);
+    for (int i = 0; i < 8; ++i) assert(meter.write({-16384,16384}, i + 1));
+    std::array<int16_t,16> out{};
+    assert(meter.render(out.data(), 3, 2) == 3);
+    assert(meter.render(out.data() + 6, 5, 2) == 5);
+    assert(meter.levels() == 0x80808080ULL);
+    for (size_t i = 0; i < out.size(); ++i) assert(out[i] == (i % 2 ? 16384 : -16384));
+    meter.render(out.data(), 1);
+    assert(!meter.levels() && meter.position() == 8);
+    std::cout << "PASS optional RMS windows preserve rendered samples and position\n";
+}
+
 int main()
 {
+    levels();
     presets();
     transition();
     conversion();
