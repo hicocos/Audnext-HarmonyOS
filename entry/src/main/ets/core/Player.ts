@@ -337,10 +337,22 @@ export class Player {
   switchSource(source: 'offline' | 'online'): Promise<void> {
     if (!this.desired || !this.now.book) return Promise.resolve();
     const entry = { ...this.desired, at: this.now.position, source, version: this.now.book.media_version_id };
-    return this.openEntry(entry, this.wants || !!this.now.error);
+    return this.reopen(entry, this.wants || !!this.now.error);
   }
 
-  private openEntry(entry: QueueItem, start: boolean): Promise<void> {
+  // A timer or a loop belongs to one media timeline. Replacing its decoder or
+  // renewing an expired stream must not turn it into an unbounded new play.
+  private reopen(entry: QueueItem, start: boolean): Promise<void> {
+    const book = this.now.book;
+    if (!book || book.item_id !== entry.itemId ||
+      (entry.version && entry.version !== book.media_version_id) ||
+      (entry.at === undefined && this.now.repeatA < 0 && !this.now.timerEnd)) {
+      return this.openEntry(entry, start);
+    }
+    return this.openEntry({ ...entry, at: entry.at ?? this.now.position, version: book.media_version_id }, start, true);
+  }
+
+  private openEntry(entry: QueueItem, start: boolean, continuing: boolean = false): Promise<void> {
     const id = this.supersede();
     this.wants = start;
     this.focusResume = false;
@@ -352,13 +364,15 @@ export class Player {
     return this.command(id, async () => {
       await this.detach();
       if (id !== this.generation) return;
-      this.displayed = undefined;
       const speed = this.speedFor?.(entry.itemId) ?? this.chosenRate;
       this.chosenRate = rateAllowed(speed) ? speed : 1;
-      const timer = this.now.timerAt;
-      this.now = emptyPlayer();
+      if (!continuing) {
+        this.displayed = undefined;
+        const timer = this.now.timerAt;
+        this.now = emptyPlayer();
+        this.now.timerAt = timer;
+      }
       this.now.speed = this.chosenRate;
-      this.now.timerAt = timer;
       this.now.loading = true;
       this.now.message = '正在恢复进度';
       this.emit();
@@ -390,6 +404,7 @@ export class Player {
       if (book.item_id !== entry.itemId) throw new Error('书目信息与本次请求不匹配');
       if (entry.version && entry.version !== book.media_version_id) throw new Error('音频版本已变化，请重新选择收听位置');
       this.now.book = book;
+      this.now.localOnly = false;
       this.emit();
       const track = entry.track ? book.timeline?.tracks.find(t => t.track_id === entry.track) : undefined;
       if (entry.track && (!track || entry.version !== book.media_version_id)) throw new Error('单集版本已变化，请重新选择');
@@ -667,7 +682,7 @@ export class Player {
         if (this.queue.length) return this.selectQueue((this.queueIndex + 1) % this.queue.length);
         return this.openEntry({ ...this.desired, at: 0 }, true);
       }
-      return this.openEntry(this.desired, true);
+      return this.reopen(this.desired, true);
     }
     const rewind = this.pausedSince !== undefined && !this.wants && this.rewindSeconds > 0 &&
       this.output.now() - this.pausedSince >= 30000;
@@ -685,7 +700,7 @@ export class Player {
         } catch (e) {
           if (e instanceof ApiError && [404, 409, 410].includes(e.status)) {
             if (this.desired && id === this.generation && this.wants) {
-              this.openEntry({ ...this.desired, at: this.now.position }, true);
+              this.reopen({ ...this.desired, at: this.now.position }, true);
             }
             return;
           }
@@ -884,7 +899,8 @@ export class Player {
     if (!this.wants) this.idleSince = this.output.now();
     if (!active) {
       if (this.desired && this.now.message === '已暂停') {
-        return this.openEntry({ ...this.desired, at }, false);
+        if (this.now.repeatB >= 0 && (at < this.now.repeatA || at >= this.now.repeatB)) this.repeat();
+        return this.reopen({ ...this.desired, at }, false);
       }
       return Promise.resolve();
     }
