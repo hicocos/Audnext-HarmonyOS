@@ -2,6 +2,8 @@ import { Download, Downloads, validCopy } from '../core/Downloads';
 import { BatchState, CopyBatch } from '../core/CopyBatch';
 import { PageName, PanelName } from '../core/Navigation';
 import { BookLink } from '../core/Sharing';
+import { localHttp } from '../core/Lan';
+import { LocalNetwork } from '../platform/LocalNetwork';
 import { SleepRecord } from '../core/Practice';
 import { offlineTitles } from '../core/Orders';
 import { FavoriteState, TrackFavorites } from '../core/TrackFavorites';
@@ -85,6 +87,12 @@ export class Reader {
   @Trace loginError: string = '';
   @Trace loginOrigin: string = '';
   @Trace loginName: string = '';
+  @Trace localAddress: string = '';
+  @Trace localCandidate: string = '';
+  @Trace localRemember: boolean = false;
+  private localNetwork?: LocalNetwork;
+  private afterConsent?: () => void;
+  private prompted = '';
   @Trace width: number = 390;
   @Trace height: number = 784;
   @Trace top: number = 0;
@@ -387,7 +395,93 @@ export class Reader {
   }
 
   publicSite(origin: string): PublicSite {
+    if (localHttp(origin)) this.enableLocal();
     return new PublicSite(origin, this.network, this.vault);
+  }
+
+  private enableLocal(): LocalNetwork {
+    if (this.localNetwork) return this.localNetwork;
+    if (!this.context || !this.db) throw new Error('请等待应用完成初始化');
+    const network = new LocalNetwork(this.context, this.db);
+    this.localNetwork = network;
+    this.network.local = spec => network.send(spec);
+    network.onChange = () => {
+      if (this.localNetwork !== network) return;
+      this.localCandidate = network.access.token;
+      this.localRemember = network.access.canRemember;
+      this.updateLocalStatus();
+    };
+    this.localCandidate = network.access.token;
+    this.localRemember = network.access.canRemember;
+    return network;
+  }
+
+  private stationNetwork(): 'offline' | 'metered' | 'wifi' {
+    const origin = this.profile?.origin;
+    if (origin && localHttp(origin) && !this.localNetwork?.access.current(origin)) return 'offline';
+    return networkType();
+  }
+
+  get localPaused(): boolean {
+    return !!this.profile && localHttp(this.profile.origin) && !this.connected;
+  }
+
+  private updateLocalStatus(): void {
+    if (!this.profile || !localHttp(this.profile.origin) || this.closing) return;
+    const online = this.stationNetwork() !== 'offline';
+    if (this.connected === online) return;
+    this.connected = online;
+    if (!online) {
+      if (this.audio.mode !== 'offline' && (this.audio.requested || this.audio.playing || this.audio.loading)) {
+        this.player?.pause().catch(() => {});
+      }
+      this.clearGrants();
+      this.followTrack();
+    } else {
+      if (this.visible) this.refreshConnection();
+      this.sync?.flush().catch(() => {});
+      this.books?.notes.flush().catch(() => {});
+      this.downloads?.run();
+    }
+  }
+
+  // Require reader approval before even the public site probe. Keep the exact
+  // action in memory, never a password or a resumable request on disk.
+  askLocal(origin: string, proceed?: () => void): boolean {
+    if (!localHttp(origin)) return false;
+    const network = this.enableLocal();
+    network.refresh();
+    if (network.access.current(origin)) return false;
+    this.prompted = origin + '/' + this.localCandidate;
+    this.localAddress = origin;
+    this.afterConsent = proceed;
+    this.panel = 'localHttp';
+    return true;
+  }
+
+  pauseLocal(): void {
+    if (!this.profile || !localHttp(this.profile.origin)) return;
+    this.localNetwork?.access.revoke(this.profile.origin);
+    this.prompted = this.profile.origin + '/' + this.localCandidate;
+    this.updateLocalStatus();
+    this.message('局域网连接已暂停');
+  }
+
+  cancelLocal(): void {
+    this.afterConsent = undefined;
+    this.localAddress = '';
+    if (this.panel === 'localHttp') this.panel = '';
+  }
+
+  approveLocal(origin: string, candidate: string): void {
+    const network = this.enableLocal();
+    network.refresh();
+    if (this.panel !== 'localHttp' || this.localAddress !== origin || !candidate) throw new Error('请重新确认站点');
+    network.access.approve(origin, candidate);
+    const proceed = this.afterConsent;
+    this.cancelLocal();
+    this.updateLocalStatus();
+    proceed?.();
   }
 
   async scan(): Promise<string> {
@@ -479,8 +573,8 @@ export class Reader {
       this.ensureShelf();
       if (next?.result) this.message(next.result);
     };
-    this.connected = networkType() !== 'offline';
-    downloads.network = () => networkType();
+    this.connected = this.stationNetwork() !== 'offline';
+    downloads.network = () => this.stationNetwork();
     sync.online = () => this.connected;
     downloads.onChange = () => {
       if (this.downloads !== downloads) return;
@@ -616,6 +710,7 @@ export class Reader {
 
   async switchTo(profile: Profile): Promise<void> {
     if (this.busy || this.closing || this.client?.owner === ownerKey(profile)) return;
+    if (this.askLocal(profile.origin, () => this.run(() => this.switchTo(profile)))) return;
     const lifecycle = this.lifecycle;
     this.busy = true;
     try {
@@ -640,6 +735,9 @@ export class Reader {
       await this.vault.remove(key);
       this.db?.remove(DEVICE, 'profiles', key);
       this.readProfiles();
+      if (localHttp(profile.origin) && !this.profiles.some((p: Profile) => p.origin === profile.origin)) {
+        this.enableLocal().access.revoke(profile.origin);
+      }
       if (this.panel === 'removeProfile') this.panel = '';
       this.message('已移除本机账号记录');
     } catch (e) {
@@ -686,6 +784,7 @@ export class Reader {
   }
 
   private resetNavigation(): void {
+    this.cancelLocal();
     this.sheetBack = undefined;
     this.routes = [];
     this.tab = 0;
@@ -799,7 +898,8 @@ export class Reader {
   resume(): void {
     if (this.foreground) return;
     this.foreground = true;
-    this.connected = networkType() !== 'offline';
+    this.localNetwork?.refresh();
+    this.connected = this.stationNetwork() !== 'offline';
     this.lastNetworkCheck = Date.now();
     this.check(true);
     this.refreshConnection();
@@ -850,6 +950,11 @@ export class Reader {
     this.mainWindow = undefined;
     this.destroying = this.leave(false, true).finally(async () => {
       this.loop.destroy();
+      this.network.local = undefined;
+      this.localNetwork?.close();
+      this.localNetwork = undefined;
+      this.prompted = '';
+      this.localCandidate = '';
       this.profiles = [];
       this.context = undefined;
       this.loginBack = undefined;
@@ -864,9 +969,15 @@ export class Reader {
     if (this.closing) return;
     const downloads = this.downloads;
     const watching = this.foreground || this.audio.playing;
+    if (this.localNetwork && watching) {
+      this.localNetwork.refresh();
+      const origin = this.profile?.origin;
+      if (this.foreground && origin && this.localPaused && this.localCandidate && !this.panel && !this.busy &&
+        !this.expanded && !this.routes.length && this.prompted !== origin + '/' + this.localCandidate) this.askLocal(origin);
+    }
     if (this.client && watching && (this.copies.length > 0 || Date.now() - this.lastNetworkCheck >= 3000)) {
       this.lastNetworkCheck = Date.now();
-      const next = networkType() !== 'offline';
+      const next = this.stationNetwork() !== 'offline';
       const prior = this.connected;
       this.connected = next;
       if (prior && !next) this.ensureShelf();
@@ -953,6 +1064,7 @@ export class Reader {
     if (this.panel) {
       if (this.sheetBack?.()) return true;
       if (this.panel === 'newRelease') this.later();
+      if (this.panel === 'localHttp') this.cancelLocal();
       if (this.panel === 'sharedSite') this.incoming = undefined;
       if (this.panel === 'reviewCopies' || this.panel === 'organizeCopies') this.copyBatch?.reset();
       this.panel = '';

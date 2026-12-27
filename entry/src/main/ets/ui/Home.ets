@@ -155,6 +155,14 @@ export struct HomePage {
   @Builder
   content() {
     Column() {
+      if (r.localPaused && r.profile) {
+        Row({ space: 10 }) {
+          glyph({ icon: $r('app.media.ic_cloud_off'), color: r.p.orange, size: 22 })
+          Text('局域网连接已暂停').fontSize(15).fontColor(r.p.ink).layoutWeight(1)
+          Text('确认连接').fontSize(14).fontColor(r.p.primary)
+        }.width('100%').padding(15).backgroundColor(r.p.card).borderRadius(18).margin({ bottom: 12 })
+          .accessibilityGroup(true).onClick(() => { if (r.profile) r.askLocal(r.profile.origin); })
+      }
       if (this.data.conflicts) {
         Row({ space: 12 }) {
           glyph({ icon: $r('app.media.ic_sync_problem'), color: r.p.primary })

@@ -1,3 +1,4 @@
+import { LocalConsent } from '../ui/LocalConsent';
 import { downloadDialogs } from '../ui/DownloadCenter';
 import { NoteEditor } from '../ui/Bookmarks';
 import { ListPicker } from '../ui/Lists';
@@ -95,6 +96,9 @@ struct Index {
       }
       if ((r.panel === 'listPicker' || r.panel === 'createList') && r.books) {
         ListPicker({ data: r.books, book: r.editingBook })
+      }
+      if (r.panel === 'localHttp') {
+        LocalConsent({ origin: r.localAddress, candidate: r.localCandidate })
       }
       if (r.busy || r.closing) {
         Stack() {

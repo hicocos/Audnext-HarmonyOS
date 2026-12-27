@@ -9,7 +9,7 @@ export interface BookLink {
 }
 
 export function bookAddress(value: BookLink): string {
-  const address = originOf(value.origin, true) + '/app/#/reader/book/' + safeId(value.item);
+  const address = originOf(value.origin) + '/app/#/reader/book/' + safeId(value.item);
   if (value.at === undefined || !value.version) return address;
   if (!Number.isSafeInteger(value.at) || value.at < 0) throw new Error('无效的分享位置');
   return address + '?at_ms=' + value.at + '&version=' + safeId(value.version);

@@ -5,6 +5,7 @@ import { Book, Person, statusText } from '../core/Models';
 import { clock } from '../core/Timeline';
 import { safeId } from '../core/Site';
 import { bookAddress } from '../core/Sharing';
+import { localHttp } from '../core/Lan';
 import { r } from '../model/Reader';
 import { active, bookPosition, navRow, section, switchRow } from './Common';
 import { Cover } from './Cover';
@@ -44,7 +45,11 @@ struct ShareBook {
       Text(this.book.title).fontSize(17).fontWeight(600).fontColor(r.p.ink)
       Text(this.address()).fontColor(r.p.muted).fontSize(14).lineHeight(21).copyOption(CopyOptions.InApp)
         .margin({ top: 12, bottom: 12 })
-      caption({ text: '收件人仍需有本站的书籍访问权限。', color: r.p.muted })
+      if (r.profile && localHttp(r.profile.origin)) {
+        caption({ text: '链接含局域网地址，仅向可信的同网读者分享。HTTP 站点需手动确认连接。', color: r.p.orange })
+      } else {
+        caption({ text: '收件人仍需有本站的书籍访问权限。', color: r.p.muted })
+      }
       if (this.at > 0 && this.book.media_version_id) {
         switchRow({ title: '带上收听位置 · ' + clock(this.at), checked: this.include,
           toggle: (v: boolean) => { this.include = v; } })

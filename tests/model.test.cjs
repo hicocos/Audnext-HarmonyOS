@@ -68,6 +68,7 @@ test('in-flight recent pages do not resurrect a book just hidden by the reader',
 const { Reader } = arkts('model/Reader', {
   ...platform, './Books': { Books },
   '@kit.BasicServicesKit': { deviceInfo: { sdkApiVersion: 18 } },
+  '../platform/LocalNetwork': {},
   '../ui/Theme': { Palette: class {}, Preferences: class { speed = 1 } },
   '../platform/Loopback': { Loopback: class { destroy() {} } },
   '../platform/Artwork': {}, '../platform/HarmonyOutput': {}, '../platform/SystemControls': {},

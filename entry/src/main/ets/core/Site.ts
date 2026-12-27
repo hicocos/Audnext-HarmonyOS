@@ -1,9 +1,11 @@
+import { localEndpoint, localHttp } from './Lan';
 import { Cancellation } from './Cancel';
 import { Account, Device, Identity, ownerKey, Profile, Site } from './Models';
 
 export const API = '/api/v1/';
-const ACCESS = '__Secure-audiobook-access';
-const REFRESH = '__Secure-audiobook-refresh';
+function cookieName(origin: string, refresh: boolean): string {
+  return (localHttp(origin) ? '' : '__Secure-') + (refresh ? 'audiobook-refresh' : 'audiobook-access');
+}
 
 function validIPv6(host: string): boolean {
   const sides = host.slice(1, -1).split('::');
@@ -23,9 +25,10 @@ export function originOf(raw: string, scanned: boolean = false): string {
   const input = raw.trim().toLowerCase();
   if (!input) throw new Error('请输入站点地址，或轻点右侧图标扫码');
   if (scanned && !input.startsWith('https://')) throw new Error('请扫描只含 HTTPS 站点地址的二维码');
+  if (localHttp(input)) return localEndpoint(input).origin;
   if (input.includes('://') && !input.startsWith('https://')) throw new Error('请使用 HTTPS 站点地址');
   const match = /^(?:https:\/\/)?(\[[a-f0-9:]+\]|[a-z0-9.-]+)(?::([0-9]{1,5}))?\/?$/.exec(input);
-  if (!match || input.length > 768) throw new Error('请只填写 HTTPS 站点地址和端口');
+  if (!match || input.length > 768) throw new Error('请只填写站点地址和端口');
   const host = match[1];
   const port = Number(match[2] ?? '443');
   if (port < 1 || port > 65535) throw new Error('端口应在 1 到 65535 之间');
@@ -204,14 +207,16 @@ export function explain(err: Error): string {
   return err?.message && /[\u4e00-\u9fff]/.test(err.message) ? err.message.slice(0, 200) : '操作未完成，请稍后重试';
 }
 
-function sessionCookie(headers: string[], name: string, path: string): string {
+function sessionCookie(headers: string[], origin: string, refresh: boolean): string {
+  const name = cookieName(origin, refresh);
+  const path = refresh ? '/api/v1/auth/refresh' : '/api/v1';
   const rows: string[] = [];
   for (const header of headers) {
     for (const item of header.split(/,(?=\s*[!#$%&'*+.^_a-zA-Z0-9-]+=)/)) {
       if (item.trim().startsWith(name + '=')) rows.push(item.trim());
     }
   }
-  const bad = '站点未返回匹配的安全登录信息，请检查 HTTPS 和反向代理设置';
+  const bad = '站点未返回匹配的安全登录信息，请检查协议和反向代理设置';
   if (rows.length !== 1) throw new Error(bad);
   const parts = rows[0].split(';').map((s: string) => s.trim());
   const token = parts[0].slice(name.length + 1);
@@ -223,7 +228,7 @@ function sessionCookie(headers: string[], name: string, path: string): string {
     attrs.set(key, eq < 0 ? '' : attr.slice(eq + 1).trim());
   }
   if (!/^[\x21\x23-\x2b\x2d-\x3a\x3c-\x5b\x5d-\x7e]+$/.test(token) ||
-    attrs.get('secure') !== '' || attrs.get('httponly') !== '' || attrs.get('path') !== path ||
+    (localHttp(origin) ? attrs.has('secure') : attrs.get('secure') !== '') || attrs.get('httponly') !== '' || attrs.get('path') !== path ||
     attrs.has('domain') || (attrs.has('max-age') && !(Number(attrs.get('max-age')) > 0)) ||
     (attrs.has('expires') && !(Date.parse(attrs.get('expires') ?? '') > Date.now()))) throw new Error(bad);
   return token;
@@ -232,12 +237,12 @@ function sessionCookie(headers: string[], name: string, path: string): string {
 export function credentials(origin: string, result: LoginResult, headers: string[]): Tokens {
   const accessUntil = Date.parse(result.access_expires_at);
   const refreshUntil = Date.parse(result.refresh_expires_at);
-  if (result.transport !== 'web' || !result.device?.device_id || !result.user_id || result.device.revoked_at ||
+  if (originOf(origin) !== origin || result.transport !== 'web' || !result.device?.device_id || !result.user_id || result.device.revoked_at ||
     !(accessUntil > Date.now()) || !(refreshUntil > Date.now())) throw new Error('站点登录方式或有效期不兼容');
   return {
     origin, deviceId: safeId(result.device.device_id), userId: safeId(result.user_id),
-    access: sessionCookie(headers, ACCESS, '/api/v1'),
-    refresh: sessionCookie(headers, REFRESH, '/api/v1/auth/refresh'),
+    access: sessionCookie(headers, origin, false),
+    refresh: sessionCookie(headers, origin, true),
     accessUntil, refreshUntil
   };
 }
@@ -284,7 +289,7 @@ export class PublicSite {
     const sent = this.transport.send({ url: endpoint(this.origin, path), method, headers, body, maxBytes: limit ?? JSON_LIMIT, signal });
     const res = await (signal ? signal.watch(sent) : sent);
     signal?.check();
-    if (res.status >= 300 && res.status < 400) throw new Error('站点要求重定向，请直接填写最终的 HTTPS 地址');
+    if (res.status >= 300 && res.status < 400) throw new Error('站点要求重定向，请直接填写最终的站点地址');
     if (res.status < 200 || res.status >= 300) {
       let error: ErrorBody = {};
       if (res.data.byteLength <= 16384) {
@@ -376,7 +381,7 @@ export class Client extends PublicSite {
   private async rotate(old: Tokens): Promise<void> {
     try {
       if (old.refreshUntil <= Date.now()) throw new ApiError(401, 'LOCAL_SIGN_IN');
-      const result = await this.request('auth/refresh', 'POST', {}, REFRESH + '=' + old.refresh);
+      const result = await this.request('auth/refresh', 'POST', {}, cookieName(this.origin, true) + '=' + old.refresh);
       const next = credentials(this.origin, parse<LoginResult>(this.transport.decode(result.data)), result.setCookies);
       if (ownerKey(next) !== this.owner) throw new ApiError(401, 'LOCAL_SIGN_IN');
       if (this.closed) return;
@@ -408,7 +413,7 @@ export class Client extends PublicSite {
     for (let attempt = 0; attempt < 2; ++attempt) {
       const current = this.active();
       try {
-        const response = await this.request(path, method, options, ACCESS + '=' + current.access);
+        const response = await this.request(path, method, options, cookieName(this.origin, false) + '=' + current.access);
         this.active();
         return response;
       } catch (e) {

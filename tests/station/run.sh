@@ -5,7 +5,9 @@ cd "$(dirname "$0")/../.."
 root=$PWD
 ffmpeg="$(command -v "${FFMPEG:-ffmpeg}")" || { echo 'Set FFMPEG to an FFmpeg executable.' >&2; exit 1; }
 docker compose version
-npm test
+./node_modules/.bin/tsc -p tests/tsconfig.json
+mode="${1:-https}"
+case "$mode" in https|lan) ;; *) echo 'Expected https or lan' >&2; exit 2 ;; esac
 workspace="$(mktemp -d)"
 project="audnext-hmos-$(node -p 'require("node:crypto").randomBytes(8).toString("hex")')"
 port="$(node -e "const s=require('node:net').createServer();s.listen(0,'127.0.0.1',()=>{console.log(s.address().port);s.close()})")"
@@ -14,6 +16,11 @@ for name in $(compgen -e); do
 done
 export AB_WEB_PORT="$port" AB_WEB_BIND=127.0.0.1 AB_PUBLIC_ORIGIN="https://127.0.0.1:$port"
 export AB_HTTP_ONLY=0 AB_THUMBNAIL_PREBUILD=0 AUDNEXT_IMAGE=ghcr.io/hicocos/audnext:v0.2.3
+if [[ "$mode" == lan ]]; then
+  # A virtual private address for the SDK test adapter only. Docker still
+  # listens exclusively on loopback and no packet is routed to the LAN.
+  export AB_HTTP_ONLY=1 AB_PUBLIC_ORIGIN="" TEST_LAN_ORIGIN="http://192.168.50.8:$port"
+fi
 function local_station_compose() {
   docker compose --project-name "$project" --file "$workspace/compose.yaml" --project-directory "$workspace" "$@"
 }
@@ -49,5 +56,9 @@ done
 chmod -R a+rX library deploy
 touch .started
 local_station_compose up --detach --wait --wait-timeout 180
-local_station_compose exec -T edge cat /run/audiobook-tls/active/cert.pem > cert.pem
-FFMPEG="$ffmpeg" node "$root/tests/station/suite.cjs"
+if [[ "$mode" == lan ]]; then
+  FFMPEG="$ffmpeg" node "$root/tests/station/lan.cjs"
+else
+  local_station_compose exec -T edge cat /run/audiobook-tls/active/cert.pem > cert.pem
+  FFMPEG="$ffmpeg" node "$root/tests/station/suite.cjs"
+fi

@@ -4,6 +4,8 @@ import { AccountForm, submitAccount } from '../core/Verification';
 import { r } from '../model/Reader';
 import { Glass, alpha, action, caption, glyph, logo } from './Theme';
 import { Verification } from './Verification';
+import { localHttp, localEndpoint } from '../core/Lan';
+import { unencrypted } from './LocalConsent';
 
 interface FieldArgs {
   label: string;
@@ -34,6 +36,28 @@ export struct Login {
   @Local cooldown: number = 0;
   private target?: PublicSite;
   private timer: number = -1;
+  private connectedOn = '';
+
+  @Computed
+  get network(): string { return r.localCandidate; }
+
+  @Monitor('network')
+  changedNetwork(): void {
+    if (!this.site || !localHttp(this.address) || this.connectedOn === this.network) return;
+    this.captcha = '';
+    this.changeSite();
+    this.error = '网络已变化，请重新确认局域网连接';
+  }
+
+  private hintLocal(): boolean {
+    if (!this.error || this.address.includes('://') || this.site) return false;
+    try {
+      localEndpoint('http://' + this.address.trim().toLowerCase());
+      return true;
+    } catch {
+      return false;
+    }
+  }
 
   aboutToAppear(): void {
     r.loginBack = (): boolean => {
@@ -79,8 +103,11 @@ export struct Login {
     r.loginError = '';
     try {
       const address = originOf(this.address);
+      this.getUIContext().getFocusController().clearFocus();
+      if (r.askLocal(address, () => this.connect())) return;
       const target = r.publicSite(address);
       const site = await target.site();
+      this.connectedOn = r.localCandidate;
       this.address = address;
       this.target = target;
       this.site = site;
@@ -94,6 +121,11 @@ export struct Login {
 
   private async send(mode: string, proof?: CaptchaProof): Promise<void> {
     if (this.working || !this.site || !this.target) return;
+    if (localHttp(this.address) && (this.network !== this.connectedOn || r.askLocal(this.address, () => this.connect()))) {
+      this.changeSite();
+      this.error = '网络已变化，请重新确认局域网连接';
+      return;
+    }
     this.working = true;
     this.error = '';
     this.reveal = false;
@@ -214,7 +246,8 @@ export struct Login {
   @Builder
   account() {
     Row({ space: 6 }) {
-      glyph({ icon: $r('app.media.ic_lock'), color: r.p.primary, size: 15 })
+      if (localHttp(this.address)) { unencrypted() }
+      else { glyph({ icon: $r('app.media.ic_lock'), color: r.p.primary, size: 15 }) }
       Text(this.address).fontColor(r.p.muted).fontSize(14).layoutWeight(1).maxLines(2)
         .textOverflow({ overflow: TextOverflow.Ellipsis })
       this.link('更换站点', () => this.changeSite())
@@ -304,6 +337,7 @@ export struct Login {
         Row() {
           glyph({ icon: $r('app.media.ic_account_circle'), color: r.p.primary })
           Column({ space: 4 }) {
+            if (localHttp(profile.origin)) { unencrypted() }
             Text(profile.site.name + ' · ' + profile.account.username)
               .fontSize(15).fontColor(r.p.ink).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
             caption({ text: profile.origin, color: r.p.muted, size: 12 })
@@ -356,6 +390,10 @@ export struct Login {
           }
           if (this.error || r.loginError) {
             Text(this.error || r.loginError).fontSize(14).fontColor(r.p.danger).width('100%').margin({ top: 14 })
+          }
+          if (this.hintLocal()) {
+            Text('如果内网站点只提供 HTTP，请手动在地址前加 http://。')
+              .fontSize(14).fontColor(r.p.muted).width('100%').margin({ top: 8 })
           }
           this.submitButton()
           if (!this.site && r.profiles.length > 0) {

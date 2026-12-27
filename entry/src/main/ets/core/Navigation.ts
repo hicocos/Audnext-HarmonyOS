@@ -27,4 +27,4 @@ export type PanelName = '' | 'addItems' | 'appearance' | 'art' | 'avatarVerify' 
   'removeText' | 'renew' | 'repeat' | 'revoke' | 'sentence' | 'share' | 'siteCode' | 'siteHelp' | 'skip' |
   'sound' | 'source' | 'speed' | 'syncStyle' | 'systemSource' | 'systemSpeed' | 'textOptions' | 'timer' | 'tuneText' |
   'sharedSite' | 'batchDownload' | 'manageListening' | 'clearListening' | 'reviewCopies' | 'organizeCopies' | 'confirmMix' |
-  'newRelease';
+  'newRelease' | 'localHttp';

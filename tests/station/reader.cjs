@@ -24,6 +24,7 @@ async function readerSession(ctx, wire, user, password) {
     '@kit.LocalizationKit': {i18n:{getTimeZone:()=>({getID:()=> 'Asia/Shanghai'})}},
     '../platform/Database': {NativeServices:native.NativeServices, Database:{open:async()=>db}},
     '../platform/Network': network,
+    '../platform/LocalNetwork': {},
     '../platform/Storage': {AudioFiles:Disk,networkType:()=>wire.online?'wifi':'offline'},
     '../platform/Loopback': {Loopback:class {constructor(){const channel=bridge();channels.push(channel);return channel.loop}}},
     '../platform/HarmonyOutput': {HarmonyOutput},

@@ -7,6 +7,8 @@ import { r, Route } from '../model/Reader';
 import { action, caption, Glass, glyph, pill } from './Theme';
 import { backTitle, failure, link, loading, navRow, reach, section } from './Common';
 import { ConfirmSheet, ReaderSheet } from './Drawer';
+import { localHttp } from '../core/Lan';
+import { unencrypted } from './LocalConsent';
 
 @ComponentV2
 export struct AccountsPage {
@@ -25,6 +27,7 @@ export struct AccountsPage {
     Column() {
       Row({ space: 10 }) {
         Column({ space: 5 }) {
+          if (localHttp(value.origin)) { unencrypted() }
           Text(value.site.name).fontSize(17).fontWeight(700).fontColor(r.p.ink)
           caption({ text: value.origin, color: r.p.muted })
         }.alignItems(HorizontalAlign.Start).layoutWeight(1)
@@ -36,6 +39,10 @@ export struct AccountsPage {
         if (current) { caption({ text: '当前账号', color: r.p.primary }) }
         else { link({ label: '切换', tap: () => r.run(() => r.switchTo(value)) }) }
       }.width('100%').height(44)
+      if (current && localHttp(value.origin)) {
+        if (r.localPaused) { link({ label: '确认连接', tap: () => { r.askLocal(value.origin); } }) }
+        else { link({ label: '暂停局域网连接', tap: () => r.pauseLocal() }) }
+      }
     }.width('100%').padding({ top: 15, left: 17, right: 14, bottom: 6 })
       .backgroundColor(current ? r.p.selected : r.p.card).borderRadius(20)
   }
@@ -45,7 +52,9 @@ export struct AccountsPage {
       Column() {
         Row() {
           backTitle({ title: '服务器与账号' })
-          action({ icon: $r('app.media.ic_qr_code_2'), label: '显示站点二维码', color: r.p.ink, tap: () => { r.panel = 'siteCode'; } })
+          if (!localHttp(this.profile.origin)) {
+            action({ icon: $r('app.media.ic_qr_code_2'), label: '显示站点二维码', color: r.p.ink, tap: () => { r.panel = 'siteCode'; } })
+          }
         }.width('100%').padding({ left: 6, right: 8 })
         Scroll() {
           Column({ space: 10 }) {
@@ -63,7 +72,7 @@ export struct AccountsPage {
         }.width('100%').layoutWeight(1).scrollBar(BarState.Off).align(Alignment.Top)
       }.width('100%').height('100%')
       if (r.routes[r.routes.length - 1]?.key === this.route.key) {
-        if (r.panel === 'siteCode') {
+        if (r.panel === 'siteCode' && !localHttp(this.profile.origin)) {
           ReaderSheet({ title: '站点二维码' }) {
             Text(this.profile.site.name).fontSize(18).fontWeight(600).fontColor(r.p.ink)
             Stack() {
@@ -245,7 +254,18 @@ export struct ConnectionPage {
           Column({ space: 8 }) {
             Text(this.profile.site.name).fontSize(21).fontColor(r.p.word).fontWeight(700)
             caption({ text: this.profile.origin, color: r.p.word })
-            caption({ text: this.duration < 0 ? 'HTTPS 安全连接' : 'HTTPS · 站点响应 ' + this.duration + ' ms', color: r.p.word })
+            if (localHttp(this.profile.origin)) {
+              unencrypted()
+              if (r.localPaused) {
+                link({ label: '局域网连接已暂停，点此确认', tap: () => {
+                  r.askLocal(this.profile.origin, () => this.check());
+                } })
+              } else {
+                caption({ text: this.duration < 0 ? '局域网 HTTP' : 'HTTP · 站点响应 ' + this.duration + ' ms', color: r.p.word })
+              }
+            } else {
+              caption({ text: this.duration < 0 ? 'HTTPS 安全连接' : 'HTTPS · 站点响应 ' + this.duration + ' ms', color: r.p.word })
+            }
           }.width('100%').padding(19).alignItems(HorizontalAlign.Start).attributeModifier(new Glass(r.p, 22, r.p.selected))
           if (this.checking) { loading({ label: '检查中…' }) }
           else if (this.results.length) {

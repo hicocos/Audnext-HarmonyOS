@@ -73,11 +73,18 @@ export class SystemVault implements Vault {
 }
 
 export class HarmonyTransport implements Transport {
+  local?: (spec: RequestSpec) => Promise<ResponseData>;
+
   decode(data: ArrayBuffer): string {
     return decode(new Uint8Array(data));
   }
 
   async send(spec: RequestSpec): Promise<ResponseData> {
+    if (spec.url.startsWith('http://')) {
+      if (!this.local) throw new NetworkError('请先确认局域网连接');
+      return this.local(spec);
+    }
+    if (!spec.url.startsWith('https://')) throw new Error('不支持的站点协议');
     // A fresh session prevents implicit cookie state from crossing requests, accounts or origins.
     const session = rcp.createSession();
     const request = new rcp.Request(spec.url, spec.method, spec.headers, spec.body);
