@@ -4,6 +4,7 @@ import { backgroundTaskManager } from '@kit.BackgroundTasksKit';
 import { image } from '@kit.ImageKit';
 import { deviceInfo } from '@kit.BasicServicesKit';
 import { NowPlaying, Player } from '../core/Player';
+import { MediaList } from '../core/MediaList';
 import { people } from '../core/Models';
 import { Artworks } from './Artwork';
 import { rateAllowed } from '../core/AudioSettings';
@@ -14,6 +15,10 @@ export class SystemControls {
   private player: Player;
   private art: Artworks;
   private session?: avSession.AVSession;
+  private media = new MediaList();
+  private canList = false;
+  private lastHeart = '';
+  private heartAt = 0;
   private launcher?: WantAgent;
   private running: boolean = false;
   private closed = false;
@@ -61,6 +66,12 @@ export class SystemControls {
         const track = state.singleTrack ? state.chapter : undefined;
         this.player.seek(track ? Math.min(track.end_ms - 1, track.start_ms + Math.max(0, at)) : at);
       });
+      try {
+        session.on('skipToQueueItem', (id: number) => {
+          if (current() && this.canList) this.media.select(this.player, id);
+        });
+        this.canList = true;
+      } catch { this.canList = false; }
       session.on('setSpeed', (speed: number) => {
         if (current() && rateAllowed(speed)) this.changeSpeed?.(speed);
       });
@@ -84,7 +95,7 @@ export class SystemControls {
     if (this.closed) return;
     this.assetId = favorite?.assetId ?? '';
     const key = [state.book?.item_id ?? '', state.book?.media_version_id, state.chapter?.chapter_id, state.singleTrack,
-      state.index, state.speed, state.playing, state.loading, this.assetId, favorite?.saved,
+      state.index, state.queueIndex, this.player.orderVersion, state.speed, state.playing, state.loading, this.assetId, favorite?.saved,
       state.error, state.message].join('|');
     const t = Date.now();
     const estimated = this.position + (state.playing && !state.loading ? (t - this.tick) * state.speed : 0);
@@ -115,7 +126,12 @@ export class SystemControls {
     try {
       if (enabled && !this.favoriteListener) {
         const listener = (id: string): void => {
-          if (!this.closed && this.session === session && id && id === this.assetId) this.toggleFavorite?.(id);
+          if (this.closed || this.session !== session || !id || id !== this.assetId) return;
+          const now = Date.now();
+          if (id === this.lastHeart && now >= this.heartAt && now - this.heartAt < 450) return;
+          this.lastHeart = id;
+          this.heartAt = now;
+          this.toggleFavorite?.(id);
         };
         session.on('toggleFavorite', listener);
         this.favoriteListener = listener;
@@ -125,6 +141,26 @@ export class SystemControls {
       }
     } catch {
       // An optional command must not prevent background playback.
+    }
+  }
+
+  private async publishList(session: avSession.AVSession, state: NowPlaying): Promise<number | undefined> {
+    if (!this.canList) return undefined;
+    try {
+      const page = this.media.current(this.player, state);
+      if (!page) return undefined;
+      if (page.changed) {
+        const items: avSession.AVQueueItem[] = page.rows.map((row): avSession.AVQueueItem => {
+          return { itemId: row.id, description: { assetId: 'audnext-' + row.id, title: row.title, subtitle: row.subtitle } };
+        });
+        await session.setAVQueueItems(items);
+        await session.setAVQueueTitle(page.title).catch(() => {});
+      }
+      return page.active;
+    } catch {
+      this.media.clear();
+      this.canList = false;
+      return undefined;
     }
   }
 
@@ -155,7 +191,9 @@ export class SystemControls {
         });
       }
     }
+    const active = await this.publishList(session, state);
     await session.setAVPlaybackState({
+      activeItemId: active,
       state: state.loading ? avSession.PlaybackState.PLAYBACK_STATE_BUFFERING :
         state.playing ? avSession.PlaybackState.PLAYBACK_STATE_PLAY : avSession.PlaybackState.PLAYBACK_STATE_PAUSE,
       position: { elapsedTime: Math.max(0, state.position - (track?.start_ms ?? 0)), updateTime: Date.now() },
@@ -193,6 +231,9 @@ export class SystemControls {
     this.launcher = undefined;
     this.key = '';
     this.favoriteListener = undefined;
+    this.canList = false;
+    this.media.clear();
+    this.lastHeart = '';
     if (session) {
       await session.deactivate().catch(() => {});
       await session.destroy().catch(() => {});

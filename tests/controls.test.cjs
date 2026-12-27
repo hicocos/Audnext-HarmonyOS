@@ -192,3 +192,32 @@ test('desktop controls drop stale tickets, hidden book metadata and duplicate pl
   assert.equal(cardView(audio,true,undefined,false,true,'#83DCC6').progress,50)
   assert.equal(cardView(audio,false,undefined,false,true,'#83DCC6').active,false)
 })
+
+test('system pages follow chapters and the current track order, rejecting stale taps after reordering', () => {
+  const { MediaList } = require('../.cache/tests/MediaList')
+  const list = new MediaList()
+  const state = {...emptyPlayer(),book:{title:'山谷',item_id:'b',media_version_id:'v'},index:0}
+  const picks = []
+  const player = {orderVersion:1, snapshot:state, clock:{data:{media_version_id:'v'},
+    sections:Array.from({length:1000},(_,i)=>({title:String(i),start_ms:i*1000}))},
+    seekChapter:at=>picks.push(at),play:()=>picks.push('play'),selectQueue:index=>picks.push(index),
+    queuedItem:i=>({title:'单集 '+i,album:'潮汐'})}
+  const first = list.current(player,state)
+  assert.equal(first.rows.length,50)
+  list.select(player,first.rows[2].id)
+  assert.deepEqual(picks,[2000,'play'])
+  state.index = 26
+  const next = list.current(player,state)
+  assert.equal(next.active, first.rows[26].id)
+  state.singleTrack = true
+  state.queueSize = 3
+  state.queueIndex = 1
+  player.orderVersion++
+  list.select(player,first.rows[1].id)
+  const tracks = list.current(player,state)
+  assert.deepEqual(tracks.rows.map(r=>r.title), ['单集 0','单集 1','单集 2'])
+  list.select(player,tracks.rows[2].id)
+  player.orderVersion++
+  list.select(player,tracks.rows[0].id)
+  assert.deepEqual(picks,[2000,'play',2])
+})

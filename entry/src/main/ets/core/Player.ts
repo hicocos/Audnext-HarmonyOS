@@ -140,6 +140,7 @@ export class Player {
   private sequence: Promise<void> = Promise.resolve();
   private queue: QueueItem[] = [];
   private queueIndex = -1;
+  private order = 0;
   private queueTitle = '';
   private queueStop = -1;
   private bedtime?: SleepRecord;
@@ -181,6 +182,8 @@ export class Player {
   }
   get skip(): SkipSettings | undefined { return this.active?.skip; }
   get lineup(): QueueItem[] { return this.queue.slice(); }
+  get orderVersion(): number { return this.order; }
+  queuedItem(index: number): QueueItem | undefined { return this.queue[index]; }
 
   private emit(): void {
     this.onChange?.(this.snapshot);
@@ -316,6 +319,7 @@ export class Player {
   }
 
   private clearQueue(): void {
+    this.order++;
     if (this.queueStop >= 0) this.now.timerEnd = 0;
     this.queue = [];
     this.queueTitle = '';
@@ -1098,7 +1102,8 @@ export class Player {
       this.command(id, () => this.change(active, at, id, true));
     } else {
       if (!active.limit && !this.now.localOnly) {
-        this.onFinished?.(active.book, active.session.branch_id, active.clock.point(active.clock.data.duration_ms));
+        this.record(() => this.onFinished?.(active.book, active.session.branch_id,
+          active.clock.point(active.clock.data.duration_ms)));
       }
       const next = this.queue[this.queueIndex + 1];
       if (next && this.wants && this.automatic) {
