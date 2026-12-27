@@ -52,6 +52,11 @@ export class HarmonyOutput implements AudioOutput {
   private effects: boolean = true;
   private ducked: boolean = false;
   private disconnected: boolean = false;
+  private mix = false;
+  private audible = false;
+  private session?: audio.AudioSessionManager;
+  private policy: Promise<void> = Promise.resolve();
+  onNotice?: (text: string) => void;
   private cancelLoad?: () => void;
   private cancelSeek?: () => void;
 
@@ -211,7 +216,36 @@ export class HarmonyOutput implements AudioOutput {
     this.speed(speed);
   }
 
+  mixAudio(enabled: boolean): void {
+    if (this.mix === enabled) return;
+    this.mix = enabled;
+    if (this.audible) this.applyPolicy(true);
+  }
+
+  // Audio sessions are process-wide. Finish releasing the previous policy
+  // before changing outputs, and never override a system interruption.
+  private applyPolicy(playing: boolean): Promise<void> {
+    this.audible = playing;
+    this.policy = this.policy.then(async () => {
+      if (this.audible && this.mix) {
+        if (this.session?.isAudioSessionActivated()) return;
+        const manager = audio.getAudioManager().getSessionManager();
+        await manager.activateAudioSession({ concurrencyMode: audio.AudioConcurrencyMode.CONCURRENCY_MIX_WITH_OTHERS });
+        this.session = manager;
+      } else if (this.session) {
+        if (this.session.isAudioSessionActivated()) await this.session.deactivateAudioSession();
+        this.session = undefined;
+      }
+    }).catch(() => {
+      this.onNotice?.(this.mix && this.audible ? '系统未开启混播，本次按默认方式播放' : '系统未能恢复默认音频策略');
+    });
+    return this.policy;
+  }
+
   async play(): Promise<void> {
+    const id = this.generation;
+    await this.applyPolicy(true);
+    if (this.generation !== id) throw new Error('已取消播放');
     if (this.pcm) {
       try { this.pcm.play(true); }
       catch { this.skipOnce = true; throw new ProcessingError(); }
@@ -227,12 +261,16 @@ export class HarmonyOutput implements AudioOutput {
   }
 
   async pause(): Promise<void> {
-    if (this.pcm) {
-      this.pcm.play(false);
-      return;
+    try {
+      if (this.pcm) {
+        this.pcm.play(false);
+        return;
+      }
+      const av = this.current;
+      if (av?.state === 'playing') await av.pause();
+    } finally {
+      await this.applyPolicy(false);
     }
-    const av = this.current;
-    if (av?.state === 'playing') await av.pause();
   }
 
   async seek(offset: number): Promise<void> {
@@ -350,6 +388,7 @@ export class HarmonyOutput implements AudioOutput {
     this.current = undefined;
     this.loop.stop();
     if (av) await av.release().catch(() => {});
+    await this.applyPolicy(false);
     if (file) await fs.close(file).catch(() => {});
   }
 }

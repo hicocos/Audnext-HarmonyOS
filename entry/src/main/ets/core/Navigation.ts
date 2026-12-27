@@ -11,4 +11,4 @@ export type PanelName = '' | 'addItems' | 'appearance' | 'art' | 'avatarVerify' 
   'reminder' | 'removeAvatar' | 'removeCopy' | 'removeEmail' | 'removeNotice' | 'removeProfile' |
   'removeText' | 'renew' | 'repeat' | 'revoke' | 'sentence' | 'share' | 'siteCode' | 'siteHelp' | 'skip' |
   'sound' | 'source' | 'speed' | 'syncStyle' | 'systemSource' | 'systemSpeed' | 'textOptions' | 'timer' | 'tuneText' |
-  'sharedSite' | 'batchDownload' | 'manageListening' | 'clearListening' | 'reviewCopies' | 'organizeCopies';
+  'sharedSite' | 'batchDownload' | 'manageListening' | 'clearListening' | 'reviewCopies' | 'organizeCopies' | 'confirmMix';

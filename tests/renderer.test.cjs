@@ -2,8 +2,8 @@ const test = require('node:test')
 const assert = require('node:assert/strict')
 const renderer = require('./renderer.cjs')
 
-function setup(prepare) {
-  const { HarmonyOutput,players }=renderer(prepare)
+function setup(prepare, mixer) {
+  const { HarmonyOutput,players }=renderer(prepare, mixer)
   const loop={open:async()=> 'http://127.0.0.1/device',stop(){}}
   const output=new HarmonyOutput({},loop,{})
   const received=[]
@@ -66,5 +66,42 @@ test('an unavailable native processing path falls back to a usable system speed 
   assert.equal(players[0].offset,12000)
   await output.play()
   assert.equal(players[0].state,'playing')
+  await output.release()
+})
+
+test('mixing is opt-in, keeps focus callbacks enabled and never outlives pause or release', async () => {
+  let enabled = false
+  const requests = []
+  const mixer = {
+    isAudioSessionActivated:()=>enabled,
+    async activateAudioSession(strategy) {requests.push(strategy.concurrencyMode);enabled=true},
+    async deactivateAudioSession() {requests.push(0);enabled=false}
+  }
+  const {output,players,received,load}=setup(undefined,mixer)
+  await load()
+  await output.play()
+  assert.deepEqual(requests,[])
+  output.mixAudio(true)
+  await output.policy
+  assert.deepEqual(requests,[1])
+  players[0].emit('audioInterrupt',{hintType:2})
+  assert.deepEqual(received.at(-1), ['focus','pause'])
+  await output.pause()
+  assert.ok(!enabled)
+  await output.play()
+  await output.release()
+  assert.deepEqual(requests,[1,0,1,0])
+})
+
+test('refused audio mixing warns and leaves standard playback available', async () => {
+  const mixer={async activateAudioSession(){throw Error('unavailable')}}
+  const {output,players,load}=setup(undefined,mixer)
+  const warnings=[]
+  output.onNotice=s=>warnings.push(s)
+  output.mixAudio(true)
+  await load()
+  await output.play()
+  assert.equal(players[0].state,'playing')
+  assert.match(warnings[0], /默认方式播放/)
   await output.release()
 })

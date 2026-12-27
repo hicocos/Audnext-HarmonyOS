@@ -166,6 +166,11 @@ export struct SettingsPage {
         choose: (i: number) => r.settings(p => { p.rewind = [0, 3, 5, 10, 15, 30][i]; }) })
       Row().height(14)
       switchRow({ title: '书单自动连播', checked: r.prefs.automatic, toggle: (v: boolean) => r.settings(p => { p.automatic = v; }) })
+      switchRow({ title: '被其他应用中断后继续播放', checked: r.prefs.mixAudio || r.panel === 'confirmMix',
+        toggle: (v: boolean) => {
+          if (v && !r.prefs.mixAudio) r.panel = 'confirmMix';
+          else if (!v && r.prefs.mixAudio) r.settings(p => { p.mixAudio = false; });
+        } })
       fadeOptions()
       switchRow({ title: '到时播完本章再停', checked: r.prefs.finishChapter,
         toggle: (v: boolean) => r.settings(p => { p.finishChapter = v; }) })
@@ -262,6 +267,13 @@ export function settingDialog() {
         r.panel = '';
         r.message('已清理当前账号的字幕副本');
       }) })
+  } else if (r.panel === 'confirmMix') {
+    ConfirmSheet({ title: '和其他应用同时播放？', label: '确认开启', danger: false,
+      description: '开启后，Audnext 会向系统申请与其他应用混播。来电、系统限制或耳机断开时仍可能暂停。可以在系统媒体中心手动暂停。',
+      confirm: () => {
+        r.settings(p => { p.mixAudio = true; });
+        r.panel = '';
+      } })
   } else if (r.panel === 'systemSpeed') {
     ReaderSheet({ title: '默认播放倍速' }) {
       SpeedOptions()

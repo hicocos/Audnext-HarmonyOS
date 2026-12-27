@@ -234,6 +234,7 @@ export class Reader {
     this.prefs.effect ??= 'original';
     this.prefs.skipSilence ??= false;
     this.prefs.sidePlayer ??= true;
+    this.prefs.mixAudio ??= false;
     if (!rateAllowed(this.prefs.speed)) this.prefs.speed = 1;
     this.scale();
     this.appearance();
@@ -279,6 +280,7 @@ export class Reader {
       this.player.finishTimerChapter = this.prefs.finishChapter;
       this.player.preference = this.prefs.playback;
       this.player.automatic = this.prefs.automatic;
+      this.output?.mixAudio(this.prefs.mixAudio);
       this.player.preferLocal = this.prefs.preferLocal;
       if (this.downloads) this.downloads.wifiOnly = this.prefs.wifiOnly;
       const changed = this.output?.sound(this.prefs.volume, this.prefs.systemEffects, this.prefs.effect, this.prefs.skipSilence);
@@ -406,6 +408,7 @@ export class Reader {
     const commands = new PlaybackApi(client, journal, this.db, this.platform);
     const files = new AudioFiles(this.context!.filesDir);
     this.output = new HarmonyOutput(client, this.loop, files);
+    this.output.onNotice = (text: string) => { if (client === this.client) this.message(text); };
     const player = new Player(commands, sync, this.output, this.platform, profile.site);
     this.rememberSleep = this.db.read<boolean>(client.owner, 'prefs', 'rememberSleep') ?? true;
     this.sleepRecord = this.rememberSleep ? this.db.read<SleepRecord>(client.owner, 'prefs', 'sleepRecord') : undefined;

@@ -61,6 +61,7 @@ export class Preferences {
   gestures: boolean = true;
   font: number = 0;
   automatic: boolean = true;
+  mixAudio: boolean = false;
   awake: boolean = false;
   captionSize: number = 21;
   updates: boolean = false;

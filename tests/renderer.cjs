@@ -2,7 +2,7 @@ const arkts = require('./arkts.cjs')
 
 // The production HarmonyOutput installs all event handlers and controls the
 // source, rate and focus. The test AVPlayer supplies events on a virtual clock.
-module.exports = function renderer(prepare = async () => {}) {
+module.exports = function renderer(prepare = async () => {}, mixer) {
   let elapsed = 0
   const players = []
   class AVPlayer {
@@ -29,6 +29,8 @@ module.exports = function renderer(prepare = async () => {}) {
     BufferingInfoType:{BUFFERING_START:1,BUFFERING_END:2},SeekMode:{SEEK_CLOSEST:0}
   }
   const audio = {
+    getAudioManager: () => ({ getSessionManager: () => mixer }),
+    AudioConcurrencyMode: {CONCURRENCY_MIX_WITH_OTHERS:1},
     StreamUsage:{STREAM_USAGE_AUDIOBOOK:7}, InterruptMode:{INDEPENDENT_MODE:1},
     AudioEffectMode:{EFFECT_DEFAULT:1,EFFECT_NONE:0},
     InterruptHint:{INTERRUPT_HINT_PAUSE:2, INTERRUPT_HINT_STOP:3, INTERRUPT_HINT_RESUME:1,
