@@ -37,7 +37,8 @@ export struct Dock {
           Cover({ book: $$.book, radius: 23, lettering: false }).width(44).height(44)
           Circle().width(44).height(44).fill('#43000000')
         }
-        glyph({ icon: r.audio.playing ? $r('app.media.ic_graphic_eq') : $r('app.media.ic_play_arrow'), color: '#FFFFFF', size: 24 })
+        glyph({ icon: r.audio.error ? $r('app.media.ic_priority_high') :
+          r.audio.playing ? $r('app.media.ic_graphic_eq') : $r('app.media.ic_play_arrow'), color: '#FFFFFF', size: 24 })
       }.width(44).height(44).borderRadius(23).backgroundColor(r.p.primary)
         .shadow({ radius: 4, offsetY: 2, color: '#49223B31' })
       if (r.audio.loading) {

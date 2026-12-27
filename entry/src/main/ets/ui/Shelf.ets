@@ -29,6 +29,16 @@ export struct AudioFavorites {
     this.load();
   }
 
+  @Computed
+  get favoritesVersion(): string {
+    return r.foregroundId + '/' + (r.books?.trackSignal ?? 0);
+  }
+
+  @Monitor('favoritesVersion')
+  changed(): void { this.load(); }
+
+  aboutToDisappear(): void { this.sequence++; }
+
   private async load(): Promise<void> {
     const id = ++this.sequence;
     this.busy = true;

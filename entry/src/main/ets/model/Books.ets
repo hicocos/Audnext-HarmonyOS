@@ -54,6 +54,7 @@ export class Books {
   @Trace favoritesMap: Map<string, boolean> = new Map();
   @Trace favoriteBusy: Set<string> = new Set();
   @Trace marksSignal: number = 0;
+  @Trace trackSignal: number = 0;
   @Trace skipSignal: number = 0;
   readonly subtitles: SubtitleStore;
   readonly notes: Notes;
@@ -417,6 +418,7 @@ export class Books {
   }
 
   async marks(book: Book): Promise<Bookmark[]> {
+    if (!this.online()) return this.notes.marks(book.item_id);
     try {
       return await this.notes.refresh(book);
     } catch (e) {

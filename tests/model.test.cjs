@@ -141,7 +141,7 @@ test('a foreground refresh checks one prior entitlement per library and avoids d
     calls.push(url)
     return response(book)
   })
-  r.books = { refreshHome() {}, notifications() {} }
+  r.books = { refreshHome() {}, notifications() {}, libraries: [{}] }
   r.refreshIdentity = async () => {}
   r.grant(book)
   r.grant({...book, item_id: 'sibling'})

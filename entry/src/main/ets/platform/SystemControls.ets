@@ -137,6 +137,7 @@ export class SystemControls {
       speed: state.playing ? state.speed : 0
     });
     if (!this.closed && state.playing && !this.running && this.launcher &&
+      canIUse('SystemCapability.ResourceSchedule.BackgroundTaskManager.Core') &&
       canIUse('SystemCapability.ResourceSchedule.BackgroundTaskManager.ContinuousTask')) {
       if (deviceInfo.sdkApiVersion >= 15 && !this.listening) {
         try {
@@ -151,7 +152,8 @@ export class SystemControls {
   }
 
   private async stopTask(): Promise<void> {
-    if (this.running && canIUse('SystemCapability.ResourceSchedule.BackgroundTaskManager.ContinuousTask')) {
+    if (this.running && canIUse('SystemCapability.ResourceSchedule.BackgroundTaskManager.Core') &&
+      canIUse('SystemCapability.ResourceSchedule.BackgroundTaskManager.ContinuousTask')) {
       this.taskId = undefined;
       this.running = false;
       await backgroundTaskManager.stopBackgroundRunning(this.context).catch(() => {});
@@ -175,6 +177,7 @@ export class SystemControls {
     await this.serial;
     await this.release();
     if (this.listening && deviceInfo.sdkApiVersion >= 15 &&
+      canIUse('SystemCapability.ResourceSchedule.BackgroundTaskManager.Core') &&
       canIUse('SystemCapability.ResourceSchedule.BackgroundTaskManager.ContinuousTask')) {
       try {
         backgroundTaskManager.off('continuousTaskCancel', this.cancelled);

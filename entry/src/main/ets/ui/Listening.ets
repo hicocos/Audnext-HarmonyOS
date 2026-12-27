@@ -3,9 +3,10 @@ import { clock, clamp, percent } from '../core/Timeline';
 import { NowPlaying } from '../core/Player';
 import { explain, safeId } from '../core/Site';
 import { r } from '../model/Reader';
-import { action, alpha, Backdrop, Glass, glyph, mix } from './Theme';
+import { action, alpha, Backdrop, Glass, glyph } from './Theme';
+import { effectLabel } from '../core/AudioSettings';
 import { Cover, coverTint } from './Cover';
-import { failure, loading, progressLine } from './Common';
+import { hint, link, loading, progressLine } from './Common';
 import { Chapters } from './Chapters';
 import { QueueDirectory } from './Queue';
 import { PanelName } from '../core/Navigation';
@@ -23,6 +24,8 @@ interface ToolArgs {
   name: PanelName;
   icon: Resource;
   enabled?: boolean;
+  activeIcon?: Resource;
+  value?: string;
 }
 
 interface ControlsArgs {
@@ -45,12 +48,14 @@ export struct ListeningPage {
   @Param embedded: boolean = false;
   @Local preview: number = -1;
   @Local span: number = 0;
+  @Local controlsWidth: number = 360;
   @Local ink: string = '';
   @Local favorites: string[] = [];
   @Local marks: Bookmark[] = [];
   @Local saving: boolean = false;
   @Local feedback: string = '';
-  private lastId: string = '';
+  private request = 0;
+  private favoriteRead = 0;
   private timer: number = -1;
 
   aboutToAppear(): void {
@@ -58,31 +63,49 @@ export struct ListeningPage {
   }
 
   aboutToDisappear(): void {
+    this.request++;
+    this.favoriteRead++;
     clearTimeout(this.timer);
   }
 
-  @Monitor('state')
+  @Computed
+  get current(): string {
+    return (this.state.book?.item_id ?? '') + '/' + (this.state.book?.media_version_id ?? '') + '/' + r.foregroundId;
+  }
+
+  @Computed
+  get notesVersion(): number { return r.books?.marksSignal ?? 0; }
+
+  @Monitor('notesVersion')
+  changedMarks(): void {
+    const item = this.state.book?.item_id;
+    if (item && r.books) this.marks = r.books.notes.marks(item);
+  }
+
+  @Monitor('current')
   update(): void {
+    const id = ++this.request;
+    const read = ++this.favoriteRead;
     const book = this.state.book;
-    if (!book || this.lastId === book.item_id) return;
-    this.lastId = book.item_id;
-    this.ink = coverTint(book.title);
     this.favorites = [];
     this.marks = [];
-    this.loadMarks(book);
-    if (r.profile?.site.track_favorites) {
+    this.preview = -1;
+    if (!book) return;
+    this.ink = coverTint(book.title);
+    this.loadMarks(book, id);
+    if (r.connected && r.profile?.site.track_favorites) {
       r.client?.get<TrackMarks>('me/track-favorites/' + safeId(book.item_id)).then((value: TrackMarks) => {
-        if (this.lastId === book.item_id && value.media_version_id === book.media_version_id) {
+        if (read === this.favoriteRead && value.media_version_id === book.media_version_id) {
           this.favorites = value.track_ids ?? [];
         }
       }).catch(() => {});
     }
   }
 
-  private async loadMarks(book: Book): Promise<void> {
+  private async loadMarks(book: Book, id: number): Promise<void> {
     try {
       const marks = await r.books?.marks(book);
-      if (book.item_id === this.lastId) this.marks = marks ?? [];
+      if (id === this.request) this.marks = marks ?? [];
     } catch {}
   }
 
@@ -93,18 +116,27 @@ export struct ListeningPage {
   private async toggleTrack(): Promise<void> {
     const track = this.track();
     const item = this.state.book;
-    if (!track || !item || this.saving) return;
+    const books = r.books;
+    if (!track || !item || !books || this.saving) return;
+    if (!r.connected) {
+      r.message('联网后可收藏音频');
+      return;
+    }
+    const request = this.request;
     const id = track.track_id;
     const added = !this.favorites.includes(id);
     this.saving = true;
     try {
       await r.client!.json<Object>(added ? 'PUT' : 'DELETE', 'me/track-favorites/' +
         safeId(item.item_id) + '/' + safeId(id));
-      if (this.lastId !== item.item_id) return;
+      if (r.books !== books) return;
+      books.trackSignal++;
+      if (this.request !== request) return;
+      this.favoriteRead++;
       this.favorites = added ? this.favorites.concat([id]) : this.favorites.filter((t: string) => t !== id);
       r.message(added ? '已收藏本集' : '已取消收藏本集');
     } catch (e) {
-      r.message(explain(e as Error));
+      if (r.books === books && request === this.request) r.message(explain(e as Error));
     } finally {
       this.saving = false;
     }
@@ -133,7 +165,8 @@ export struct ListeningPage {
   }
 
   private get shortPanel(): boolean {
-    return this.embedded && r.height - r.top - r.bottom < 500;
+    const usable = r.height - r.top - r.bottom;
+    return this.embedded ? usable < 500 : (this.landscape && usable < 380 || !this.landscape && usable < 590);
   }
 
   private get landscape(): boolean {
@@ -143,7 +176,8 @@ export struct ListeningPage {
   private get side(): number {
     const available = r.height - r.top - r.bottom - 60;
     if (this.landscape) return Math.min(r.width * 0.36, available * 0.87, 380);
-    const extra = (this.state.error ? 63 : 0) + (this.state.timerEnd || this.state.timerAt || this.state.timerItems ? 32 : 0) +
+    const extra = (r.width < 312 ? 48 : 0) + (this.state.error ? 63 : 0) +
+      (this.state.timerEnd || this.state.timerAt || this.state.timerItems ? 32 : 0) +
       (this.state.repeatA >= 0 ? 36 : 0);
     return Math.max(105, Math.min(r.width * 0.68, available * 0.46, available - (this.compact ? 342 : 390) - extra, 370));
   }
@@ -293,10 +327,11 @@ export struct ListeningPage {
   @Builder
   tool($$: ToolArgs) {
     Stack() {
-      glyph({ icon: $$.icon, color: ($$.enabled ?? false) ? r.pp.primary : r.pp.ink, size: 24 })
-    }.layoutWeight(1).height(48).borderRadius(26)
-      .backgroundColor(($$.enabled ?? false) ? alpha(r.pp.primary, 0.12) : '#00000000')
-      .accessibilityText($$.label).onClick(() => { r.panel = $$.name; })
+      glyph({ icon: $$.enabled && $$.activeIcon ? $$.activeIcon : $$.icon, color: $$.enabled ? r.pp.primary : r.pp.ink, size: 26 })
+      if ($$.enabled) { Circle().width(4).height(4).fill(r.pp.primary).translate({ y: 18 }) }
+    }.width(this.controlsWidth >= 288 ? '16.6666%' : this.controlsWidth >= 144 ? '33.3333%' :
+      this.controlsWidth >= 96 ? '50%' : '100%').height(48).borderRadius(26)
+      .accessibilityText($$.label + ($$.value ? '，' + $$.value : '')).onClick(() => { r.panel = $$.name; })
   }
 
   @Builder
@@ -306,7 +341,7 @@ export struct ListeningPage {
         Text($$.c.title || this.state.book?.title).fontColor(r.pp.ink).fontSize(this.compact ? 19 : 22)
           .fontWeight(FontWeight.Bold).maxLines(2).lineHeight(29).textOverflow({ overflow: TextOverflow.Ellipsis })
           .textAlign(TextAlign.Center).onClick(() => { r.panel = 'chapters'; })
-        if (!this.shortPanel) {
+        if (!this.shortPanel || !this.embedded && !this.landscape) {
           Text(this.detail($$.c)).fontColor(r.pp.muted).fontSize(13).lineHeight(21).margin({ top: 7 })
         }
         if (this.state.timerAt || this.state.timerEnd || this.state.timerItems) {
@@ -329,16 +364,23 @@ export struct ListeningPage {
         this.seekBar({ c: $$.c })
         this.transport()
       }.width('100%').padding({ left: 16, right: 16 })
-      Row() {
+      Flex({ wrap: FlexWrap.Wrap }) {
         this.tool({ label: '目录', name: 'chapters', icon: $r('app.media.ic_list') })
-        this.tool({ label: '倍速', name: 'speed', icon: $r('app.media.ic_speed'), enabled: this.state.speed !== 1 })
+        this.tool({ label: '倍速', name: 'speed', icon: $r('app.media.ic_speed'), activeIcon: $r('app.media.ic_speed_filled'),
+          value: this.state.speed + ' 倍', enabled: this.state.speed !== 1 })
         this.tool({ label: '定时', name: 'timer', icon: $r('app.media.ic_timer'),
+          activeIcon: $r('app.media.ic_timer_filled'),
+          value: this.state.timerAt ? clock(r.seconds * 1000) : this.state.timerItems ? '剩余 ' + this.state.timerItems + ' 条' :
+            this.state.timerEnd ? '听至 ' + clock(this.state.timerEnd) : '关闭',
           enabled: !!(this.state.timerAt || this.state.timerEnd || this.state.timerItems) })
         this.tool({ label: '音效', name: 'sound', icon: $r('app.media.ic_equalizer'),
+          activeIcon: $r('app.media.ic_equalizer_filled'),
+          value: this.state.soundIssue || effectLabel(r.prefs.effect) + (r.prefs.skipSilence ? ' · 快节奏' : ''),
           enabled: !this.state.soundIssue && (r.prefs.effect !== 'original' || r.prefs.skipSilence) })
         this.tool({ label: '书签', name: 'bookmarks', icon: $r('app.media.ic_bookmarks') })
         this.tool({ label: '更多', name: 'more', icon: $r('app.media.ic_more_horiz') })
       }.width('100%').constraintSize({ maxWidth: 440 }).padding(4).attributeModifier(new Glass(r.pp, 28))
+        .onAreaChange((_before: Area, area: Area) => { this.controlsWidth = Number(area.width) - 8; })
     }.width('100%')
   }
 
@@ -402,6 +444,14 @@ export struct ListeningPage {
   }
 
   @Builder
+  unavailable() {
+    Column() {
+      hint({ title: '暂时无法播放', message: this.state.error, icon: $r('app.media.ic_headset_off') })
+      link({ label: '重试', tap: () => { r.player?.play(); } })
+    }.width('100%')
+  }
+
+  @Builder
   sidebar() {
     Column() {
       Row() {
@@ -430,7 +480,7 @@ export struct ListeningPage {
           }.width('100%').layoutWeight(1).scrollBar(BarState.Off)
         }
       } else if (this.state.error) {
-        failure({ message: this.state.error, retry: () => { r.player?.play(); } })
+        this.unavailable()
       } else {
         loading({ label: this.state.message || '正在准备音频' })
       }
@@ -458,7 +508,7 @@ export struct ListeningPage {
         if (this.state.book && this.state.chapter) {
           this.body({ book: this.state.book, chapter: this.state.chapter })
         } else if (this.state.error) {
-          failure({ message: this.state.error, retry: () => { r.player?.play(); } })
+          this.unavailable()
         } else if (this.state.message === '已暂停') {
           Button('继续播放').backgroundColor(r.pp.primary).fontColor(r.pp.onPrimary).margin(32)
             .onClick(() => { r.player?.play(); })

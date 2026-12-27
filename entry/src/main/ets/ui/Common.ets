@@ -221,6 +221,7 @@ export struct Segments {
       }.width('100%').height('100%').onAreaChange((_a: Area, b: Area) => { this.span = Number(b.width); })
     }.width('100%').height(48).padding(4).attributeModifier(new Glass(r.p, 25))
       .gesture(PanGesture({ direction: PanDirection.Horizontal, distance: 12 }).onActionEnd((event: GestureEvent) => {
+        if (!event.fingerList.length || this.span <= 0) return;
         const index = Math.floor((event.fingerList[0].localX - 4) * this.labels.length / this.span);
         if (index >= 0 && index < this.labels.length) this.choose(index);
       }))

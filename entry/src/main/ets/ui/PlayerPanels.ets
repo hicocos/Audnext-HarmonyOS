@@ -2,7 +2,7 @@ import { SleepHistory, sleepSetting } from './Sleep';
 import { Practice } from './Practice';
 import { Book, Bookmark } from '../core/Models';
 import { NowPlaying } from '../core/Player';
-import { SkipSettings } from '../core/Playback';
+import { SkipSettings, validSkip } from '../core/Playback';
 import { ApiError, explain, safeId } from '../core/Site';
 import { clock } from '../core/Timeline';
 import { r } from '../model/Reader';
@@ -83,14 +83,30 @@ export struct PlayerPanel {
   @Local outro: number = 0;
   @Local revision: number = 0;
   @Local saving: boolean = false;
+  private request = 0;
 
   aboutToAppear(): void {
     this.prepare();
   }
 
-  @Monitor('panel')
+  aboutToDisappear(): void { this.request++; }
+
+  @Computed
+  get current(): string {
+    return (this.state.book?.item_id ?? '') + '/' + (this.state.book?.media_version_id ?? '') + '/' + r.foregroundId;
+  }
+
+  @Monitor('panel', 'current')
   prepare(): void {
+    this.request++;
     this.issue = '';
+    this.fetching = false;
+    this.marks = [];
+    const book = this.state.book;
+    if (this.panel === 'more' && book && r.connected && r.profile?.site.web_download !== false &&
+      !r.profile?.site.maintenance && !r.local(book.item_id)) {
+      r.detail(book.item_id).catch(() => {});
+    }
     if (this.panel === 'skip') this.readSkip();
     if (this.panel === 'bookmarks' || this.panel === 'chapters' && !this.state.queueSize) this.readMarks();
   }
@@ -98,45 +114,57 @@ export struct PlayerPanel {
   private async readMarks(): Promise<void> {
     const book = this.state.book;
     if (!book || !r.books) return;
+    const id = ++this.request;
+    this.issue = '';
     this.fetching = true;
     try {
-      this.marks = await r.books.marks(book);
+      const marks = await r.books.marks(book);
+      if (id === this.request) this.marks = marks;
     } catch (e) {
-      this.issue = explain(e as Error);
+      if (id === this.request) this.issue = explain(e as Error);
     } finally {
-      this.fetching = false;
+      if (id === this.request) this.fetching = false;
     }
   }
 
   private async readSkip(): Promise<void> {
     const book = this.state.book;
     if (!book) return;
+    const id = ++this.request;
     this.issue = '';
     this.fetching = true;
     try {
       const settings = await r.client!.get<SkipSettings>('items/' + safeId(book.item_id) + '/skip-settings');
-      if (settings.item_id !== book.item_id) throw new Error('站点返回的专辑设置不匹配');
+      if (id !== this.request) return;
+      if (!validSkip(settings, book.item_id)) throw new Error('站点返回的专辑设置不匹配');
       this.intro = settings.intro_seconds;
       this.outro = settings.outro_seconds;
       this.revision = settings.revision;
     } catch (e) {
-      this.issue = explain(e as Error);
+      if (id === this.request) this.issue = explain(e as Error);
     } finally {
-      this.fetching = false;
+      if (id === this.request) this.fetching = false;
     }
   }
 
   private async saveSkip(): Promise<void> {
-    if (!this.state.book || this.saving) return;
+    const client = r.client;
+    if (!this.state.book || !client || this.saving || this.fetching) return;
+    const id = this.request;
+    const item = this.state.book.item_id;
     this.saving = true;
     try {
       const change: SkipEdit = { intro_seconds: this.intro, outro_seconds: this.outro, expected_revision: this.revision };
-      const settings = await r.client!.json<SkipSettings>('PUT',
-        'items/' + safeId(this.state.book.item_id) + '/skip-settings', JSON.stringify(change), randomId());
+      const settings = await client.json<SkipSettings>('PUT',
+        'items/' + safeId(item) + '/skip-settings', JSON.stringify(change), randomId());
+      if (client !== r.client) return;
+      if (!validSkip(settings, item)) throw new Error('站点返回的专辑设置不匹配');
       r.player?.updateSkip(settings);
+      if (id !== this.request || r.panel !== 'skip') return;
       r.message('已保存本专辑设置');
       r.panel = '';
     } catch (e) {
+      if (id !== this.request || client !== r.client) return;
       if (e instanceof ApiError && e.status === 409) this.readSkip();
       r.message(explain(e as Error));
     } finally {
@@ -263,7 +291,10 @@ export struct PlayerPanel {
   @Builder
   more($$: MoreArgs) {
     navRow({ icon: $r('app.media.ic_history'), name: '本书收听明细', tap: () => r.go('activity', $$.book.item_id, $$.book.title) })
-    navRow({ icon: $r('app.media.ic_repeat'), name: '片段复听', tap: () => { r.panel = 'repeat'; }, detail: this.state.repeatA >= 0 ? '已开启' : '' })
+    if (!this.state.error && this.state.message !== '已听完') {
+      navRow({ icon: this.state.repeatA >= 0 ? $r('app.media.ic_repeat_filled') : $r('app.media.ic_repeat'),
+        name: '片段复听', tap: () => { r.panel = 'repeat'; }, detail: this.state.repeatA >= 0 ? '已开启' : '' })
+    }
     navRow({ icon: $r('app.media.ic_skip_next'), name: '跳过片头片尾', tap: () => { r.panel = 'skip'; } })
     navRow({ icon: $r('app.media.ic_subtitles'), name: '字幕跟读', tap: () => r.go('captions', $$.book.item_id, $$.book.title) })
     navRow({ icon: $r('app.media.ic_graphic_eq'), name: '切换播放来源', tap: () => { r.panel = 'source'; },
@@ -275,6 +306,11 @@ export struct PlayerPanel {
         if (!track) return;
         r.bookPanel($$.book, 'listPicker', track.track_id);
       }, detail: '仅加入当前单集' })
+    }
+    if (r.local($$.book.item_id)) {
+      navRow({ icon: $r('app.media.ic_offline_pin'), name: '管理本机副本', tap: () => r.go('downloads') })
+    } else if (r.allowed($$.book)) {
+      navRow({ icon: $r('app.media.ic_download'), name: '下载整书', tap: () => r.download($$.book) })
     }
     navRow({ icon: $r('app.media.ic_feedback'), name: '反馈播放问题', tap: () => r.go('feedback', $$.book.item_id, $$.book.title) })
     Divider().color(r.p.hairline)

@@ -437,7 +437,7 @@ export class Reader {
     books.online = () => this.connected;
     books.downloads = downloads;
     this.books = books;
-    books.notes.flush().catch(() => {});
+    if (this.connected) books.notes.flush().catch(() => {});
     const controls = new SystemControls(this.context!, player, this.art);
     controls.changeSpeed = (speed: number) => {
       if (this.player === player) this.changeSpeed(speed);
@@ -495,7 +495,7 @@ export class Reader {
       await sync.flush();
     });
     this.run(() => books.start());
-    this.refreshIdentity().catch(() => {});
+    if (this.connected) this.refreshIdentity().catch(() => {});
     const shared = this.incoming;
     this.incoming = undefined;
     if (shared?.origin === profile.origin) this.go('detail', shared.item, '', shared);
@@ -708,6 +708,7 @@ export class Reader {
         this.player?.refreshPaused();
         books.refreshHome();
         books.notifications();
+        if (!books.libraries.length) books.loadLibraries().catch(() => {});
         // One previously permitted title per library is sufficient to restore
         // the download center. Mounted detail pages reload their own titles.
         for (const item of Array.from(samples.values())) {
@@ -1007,6 +1008,7 @@ export class Reader {
     const key = books.notes.edit(book, this.editingAt, remove ? null : note, this.editingMark);
     this.panel = '';
     this.message(remove ? '已删除书签' : '书签已保存');
+    if (!this.connected) return;
     try {
       await books.notes.flush();
       if (this.books === books && books.notes.get(key)?.issue) this.message('书签未同步，请在书签汇总中处理');
