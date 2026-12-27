@@ -54,4 +54,14 @@
 
 ![找书与侧边播放器](screenshots/beside-list.jpg)
 
+## 折叠屏布局
+
+竖向半折时，左侧可滚动阅读简介，右侧可独立翻看目录、书签和相关作品。横向半折时，封面放在折痕上方，播放控件放在下方。窗口宽度不足或不能识别折痕时，按窗口大小排版。
+
+下图由 ArkUI Previewer 使用模拟的单条折痕坐标生成。真机上的姿态识别、旋转和切换窗口仍需验收。
+
+| 竖向半折的专辑页 | 横向半折的播放器 |
+| --- | --- |
+| <img src="screenshots/detail-fold.jpg" width="660" alt="折痕两侧的专辑和目录"> | <img src="screenshots/player-tabletop.jpg" width="350" alt="半折时分开封面和播控"> |
+
 [安卓更新日志逐条对照](android-parity.md) · [返回首页](../README.md)

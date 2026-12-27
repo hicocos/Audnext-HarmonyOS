@@ -113,21 +113,36 @@ export struct ListeningPage {
   }
 
   private get compact(): boolean {
-    return this.embedded || r.height - r.top - r.bottom < 670;
+    return this.embedded || r.tabletop || r.height - r.top - r.bottom < 670;
   }
 
   private get shortPanel(): boolean {
     const usable = r.height - r.top - r.bottom;
+    if (r.tabletop) return r.height - r.bottom - r.fold!.start - r.fold!.gap < 350;
     return this.embedded ? usable < 500 : (this.landscape && usable < 380 || !this.landscape && usable < 590);
   }
 
+  private get split(): boolean {
+    return !r.tabletop && (r.width >= 850 || r.verticalFold && r.width >= 540);
+  }
+
   private get landscape(): boolean {
-    return r.width > r.height || r.width >= 760;
+    return this.split || !r.tabletop && r.width > 610 && r.width > r.height;
+  }
+
+  private get leftPane(): number {
+    return r.verticalFold ? r.fold!.start - 9 : Math.round(Math.min(r.width, 1040) * 0.45);
+  }
+
+  private get upperPane(): number {
+    return r.tabletop ? r.fold!.start - r.top - 70 : 0;
   }
 
   private get side(): number {
     const available = r.height - r.top - r.bottom - 60;
-    if (this.landscape) return Math.min(r.width * 0.36, available * 0.87, 380);
+    if (r.tabletop) return Math.min(r.width * 0.6, this.upperPane * 0.87, 430);
+    if (this.split) return Math.min(this.leftPane * 0.8, available * 0.8, 430);
+    if (this.landscape) return Math.min(r.width * 0.34, available * 0.87, 380);
     const extra = (r.width < 312 ? 48 : 0) + (this.state.error ? 63 : 0) +
       (this.state.timerEnd || this.state.timerAt || this.state.timerItems ? 32 : 0) +
       (this.state.repeatA >= 0 ? 36 : 0);
@@ -387,8 +402,33 @@ export struct ListeningPage {
 
   @Builder
   body($$: BodyArgs) {
-    if (this.landscape) {
-      Row({ space: 26 }) {
+    if (r.tabletop) {
+      Stack() {
+        this.jacket({ book: $$.book })
+      }.width('100%').height(this.upperPane)
+      Row().height(r.fold!.gap + 20)
+      Scroll() {
+        this.controls({ c: $$.chapter })
+      }.width('100%').layoutWeight(1).scrollBar(BarState.Off).padding({ left: 12, right: 12, bottom: 8 })
+    } else if (this.split) {
+      Row() {
+        Stack() {
+          this.jacket({ book: $$.book })
+        }.width(this.leftPane).height('100%')
+        if (r.verticalFold) {
+          Row().width(r.fold!.gap + 18)
+        } else {
+          Stack() {
+            Divider().vertical(true).strokeWidth(1).height('100%').color(r.pp.hairline)
+          }.width(14).height('100%')
+        }
+        Scroll() {
+          this.controls({ c: $$.chapter })
+        }.layoutWeight(1).height('100%').scrollBar(BarState.Off)
+          .padding({ left: r.verticalFold ? 5 : 20, right: r.verticalFold ? 5 : 20, bottom: 12 })
+      }.width('100%').layoutWeight(1)
+    } else if (this.landscape) {
+      Row({ space: 32 }) {
         this.jacket({ book: $$.book })
         Scroll() {
           this.controls({ c: $$.chapter })
@@ -512,7 +552,7 @@ export struct ListeningPage {
               .onClick(() => { r.player?.pause(); })
           }
         }
-      }.width('100%').height('100%').constraintSize({ maxWidth: this.landscape ? 1040 : 520 })
+      }.width('100%').height('100%').constraintSize({ maxWidth: r.verticalFold ? r.width : this.landscape ? 1040 : 520 })
         .padding({ top: r.top, bottom: r.bottom })
     }.width('100%').height('100%').backgroundColor(r.pp.paper).clip(true)
       .gesture(PanGesture({ direction: PanDirection.Down, distance: 88 }).onActionEnd(() => r.back()))

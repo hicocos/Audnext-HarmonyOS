@@ -28,3 +28,50 @@ export type PanelName = '' | 'addItems' | 'appearance' | 'albumMenu' | 'art' | '
   'sound' | 'source' | 'speed' | 'syncStyle' | 'systemSource' | 'systemSpeed' | 'textOptions' | 'timer' | 'tuneText' |
   'sharedSite' | 'batchDownload' | 'manageListening' | 'clearListening' | 'reviewCopies' | 'organizeCopies' | 'confirmMix' |
   'newRelease' | 'localHttp';
+
+// A hinge is useful only when the application actually spans it. The display
+// API reports physical pixels, whereas layout and the window may be in vp and
+// offset from the origin (floating window, multi-window or an external screen).
+export interface FoldLine {
+  vertical: boolean;
+  start: number;
+  gap: number;
+}
+
+interface PixelRect {
+  left: number;
+  top: number;
+  width: number;
+  height: number;
+}
+
+interface ScreenSize {
+  width: number;
+  height: number;
+  densityPixels: number;
+  rotation: number;
+}
+
+export function windowFold(screen: ScreenSize, view: PixelRect, crease: PixelRect): FoldLine | undefined {
+  const density = screen.densityPixels;
+  if (![density, screen.width, screen.height, view.width, view.height].every(v => Number.isFinite(v) && v > 0) ||
+    ![view.left, view.top, crease.left, crease.top, crease.width, crease.height].every(v => Number.isFinite(v)) ||
+    crease.width < 0 || crease.height < 0 || crease.width === crease.height) return undefined;
+  const tall = crease.height > crease.width;
+  const span = tall ? crease.height : crease.width;
+  const gap = tall ? crease.width : crease.height;
+  // Some devices expose the crease in natural orientation even when rotated.
+  // Convert only if its long edge agrees with the other display dimension.
+  const turned = (screen.rotation === 1 || screen.rotation === 3) &&
+    Math.abs(span - (tall ? screen.width : screen.height)) < Math.abs(span - (tall ? screen.height : screen.width));
+  const vertical = turned ? !tall : tall;
+  let start = tall ? crease.left : crease.top;
+  if (turned && (tall ? screen.rotation === 3 : screen.rotation === 1)) {
+    start = (vertical ? screen.width : screen.height) - start - gap;
+  }
+  start -= vertical ? view.left : view.top;
+  const along = vertical ? view.height : view.width;
+  const across = vertical ? view.width : view.height;
+  if (span < along * 0.85 || gap > across * 0.15 || start <= 0 || start + gap >= across) return undefined;
+  return { vertical, start: Math.floor(start / density), gap: Math.ceil(gap / density) };
+}

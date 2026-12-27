@@ -88,7 +88,9 @@ export function reach(): number {
 // overview have to use the width of the left pane, including in split screen.
 export function albumPaneWidth(book?: Book): number {
   const width = r.contentWidth;
-  return book?.timeline && width >= 720 ? Math.min(480, Math.round(width * 0.45)) : width;
+  if (!book?.timeline) return width;
+  if (!r.beside && r.verticalFold && width >= 570) return r.fold!.start - 9;
+  return width >= 720 ? Math.min(480, Math.round(width * 0.45)) : width;
 }
 
 export function active(book: Book): boolean {

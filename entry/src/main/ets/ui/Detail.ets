@@ -632,9 +632,13 @@ export struct DetailPage {
             this.overviewPane({ book: this.book })
           }.width(this.pane).height('100%').clip(true)
           if (this.split && this.time) {
-            Stack() {
-              Divider().vertical(true).strokeWidth(1).height('100%').color(r.p.hairline)
-            }.width(14).height('100%')
+            if (r.verticalFold && !r.beside) {
+              Row().width(r.fold!.gap + 18)
+            } else {
+              Stack() {
+                Divider().vertical(true).strokeWidth(1).height('100%').color(r.p.hairline)
+              }.width(14).height('100%')
+            }
             Column() {
               this.sections({ book: this.book, time: this.time })
             }.height('100%').layoutWeight(1).padding({ top: r.top, left: 19, right: 19 })

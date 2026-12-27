@@ -55,7 +55,8 @@ struct Index {
           }
         }.layoutWeight(1).height('100%')
         if (r.beside) {
-          Divider().vertical(true).strokeWidth(1).height('100%').color(r.p.hairline)
+          if (r.foldBeside) { Row().width(r.sideGap) }
+          else { Divider().vertical(true).strokeWidth(1).height('100%').color(r.p.hairline) }
           ListeningPage({ state: r.audio, embedded: true }).width(r.sideWidth).height('100%')
         }
       }.width('100%').height('100%')

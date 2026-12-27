@@ -6,7 +6,7 @@ import { clock } from '../core/Timeline';
 import { SkipStore } from '../core/SkipStore';
 import { Download, Downloads, validCopy } from '../core/Downloads';
 import { BatchState, CopyBatch } from '../core/CopyBatch';
-import { PageName, PanelName } from '../core/Navigation';
+import { FoldLine, PageName, PanelName, windowFold } from '../core/Navigation';
 import { BookLink } from '../core/Sharing';
 import { localHttp } from '../core/Lan';
 import { LocalNetwork } from '../platform/LocalNetwork';
@@ -116,6 +116,9 @@ export class Reader {
   @Trace height: number = 784;
   @Trace top: number = 0;
   @Trace bottom: number = 0;
+  @Trace fold?: FoldLine;
+  private foldListener = (): void => this.insets();
+  private followsFold = false;
   @Trace busy: boolean = false;
   @Trace syncSignal: number = 0;
   @Trace foregroundId: number = 0;
@@ -182,8 +185,15 @@ export class Reader {
     await win.setWindowLayoutFullScreen(true).catch(() => {});
     if (id !== this.lifecycle) return;
     this.insets();
-    win.on('avoidAreaChange', () => this.insets());
-    win.on('windowSizeChange', () => this.insets());
+    try { win.on('avoidAreaChange', this.foldListener); } catch {}
+    try { win.on('windowSizeChange', this.foldListener); } catch {}
+    try {
+      if (display.isFoldable()) {
+        display.on('foldStatusChange', this.foldListener);
+        this.followsFold = true;
+        win.on('windowRectChange', this.foldListener);
+      }
+    } catch {}
     try {
       const db = await Database.open(context);
       if (id !== this.lifecycle) {
@@ -309,11 +319,25 @@ export class Reader {
   private insets(): void {
     const win = this.mainWindow;
     if (!win) return;
-    const density = display.getDefaultDisplaySync().densityPixels;
-    const system = win.getWindowAvoidArea(window.AvoidAreaType.TYPE_SYSTEM);
-    const nav = win.getWindowAvoidArea(window.AvoidAreaType.TYPE_NAVIGATION_INDICATOR);
-    this.top = system.topRect.height / density;
-    this.bottom = Math.max(system.bottomRect.height, nav.bottomRect.height) / density;
+    let line: FoldLine | undefined;
+    try {
+      const screen = display.getDefaultDisplaySync();
+      const density = screen.densityPixels;
+      const system = win.getWindowAvoidArea(window.AvoidAreaType.TYPE_SYSTEM);
+      const nav = win.getWindowAvoidArea(window.AvoidAreaType.TYPE_NAVIGATION_INDICATOR);
+      this.top = system.topRect.height / density;
+      this.bottom = Math.max(system.bottomRect.height, nav.bottomRect.height) / density;
+      if (display.isFoldable() && display.getFoldStatus() === display.FoldStatus.FOLD_STATUS_HALF_FOLDED) {
+        const info = win.getWindowProperties();
+        const region = display.getCurrentFoldCreaseRegion();
+        if ((info.displayId ?? screen.id) === screen.id && region.displayId === screen.id &&
+          region.creaseRects.length === 1) {
+          line = windowFold(screen, info.windowRect, region.creaseRects[0]);
+        }
+      }
+    } catch {} // The stage may be between displays. Keep the last known insets.
+    if (this.fold?.vertical !== line?.vertical || this.fold?.start !== line?.start ||
+      this.fold?.gap !== line?.gap) this.fold = line;
   }
 
   updateMode(dark: boolean): void {
@@ -1113,8 +1137,22 @@ export class Reader {
     return this.foreground && !this.closing;
   }
 
+  get verticalFold(): boolean {
+    return !!this.fold?.vertical && this.fold.start >= 260 && this.width - this.fold.start - this.fold.gap >= 260;
+  }
+
+  get tabletop(): boolean {
+    return !!this.fold && !this.fold.vertical && this.fold.start >= this.top + 192 &&
+      this.height - this.bottom - this.fold.start - this.fold.gap >= 190;
+  }
+
+  get foldBeside(): boolean {
+    return this.verticalFold && this.fold!.start >= 315 && this.width - this.fold!.start - this.fold!.gap >= 315;
+  }
+
   get sideAllowed(): boolean {
-    if (!this.profile || !this.prefs.sidePlayer || this.width < 830 || this.height < 430) return false;
+    if (!this.profile || !this.prefs.sidePlayer || this.tabletop ||
+      (this.verticalFold ? !this.foldBeside : this.width < 830 || this.height < 430)) return false;
     const top = this.routes[this.routes.length - 1]?.name;
     return !top || ['find', 'entity', 'collection', 'audioFavorites', 'history', 'marks', 'downloads'].includes(top);
   }
@@ -1123,12 +1161,15 @@ export class Reader {
     return this.sideAllowed && (!!this.audio.book || this.audio.loading || !!this.audio.error);
   }
 
+  get sideGap(): number { return this.foldBeside ? this.fold!.gap + 16 : 1; }
+
   get sideWidth(): number {
+    if (this.foldBeside) return this.width - this.fold!.start - this.fold!.gap - 8;
     return Math.min(465, Math.max(328, Math.round(this.width * 0.4)));
   }
 
   get contentWidth(): number {
-    return this.beside ? this.width - this.sideWidth - 1 : this.width;
+    return this.beside ? this.width - this.sideWidth - this.sideGap : this.width;
   }
 
   background(): void {
@@ -1141,6 +1182,7 @@ export class Reader {
   resume(): void {
     if (this.foreground) return;
     this.foreground = true;
+    this.insets();
     this.cards?.refresh();
     const moving = this.systemMotion;
     this.readNotifications();
@@ -1197,6 +1239,14 @@ export class Reader {
     clearInterval(this.timer);
     clearTimeout(this.notice);
     this.foreground = false;
+    try { this.mainWindow?.off('avoidAreaChange', this.foldListener); } catch {}
+    try { this.mainWindow?.off('windowSizeChange', this.foldListener); } catch {}
+    if (this.followsFold) {
+      try { display.off('foldStatusChange', this.foldListener); } catch {}
+      try { this.mainWindow?.off('windowRectChange', this.foldListener); } catch {}
+      this.followsFold = false;
+    }
+    this.fold = undefined;
     this.mainWindow = undefined;
     this.destroying = this.leave(false, true).finally(async () => {
       await this.cards?.close().catch(() => {});
