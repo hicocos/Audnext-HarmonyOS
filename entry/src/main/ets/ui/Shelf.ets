@@ -3,7 +3,7 @@ import { DownloadCenter } from './DownloadCenter';
 import { Book, Collection, TrackFavorite } from '../core/Models';
 import { allPages, listCount } from '../core/Library';
 import { offlineTitles } from '../core/Orders';
-import { QueueItem } from '../core/Player';
+import { favoriteOrder, playableFavorite } from '../core/PlayOrder';
 import { clock } from '../core/Timeline';
 import { explain } from '../core/Site';
 import { Books } from '../model/Books';
@@ -61,16 +61,9 @@ export struct AudioFavorites {
     }
   }
 
-  private playFrom(index: number): void {
-    const queue: QueueItem[] = [];
-    let current = 0;
-    this.tracks.forEach((t: TrackFavorite, i: number) => {
-      if (!t.playable || t.media_version_id !== t.item.media_version_id) return;
-      if (i < index) current++;
-      queue.push({ itemId: t.item.item_id, track: t.track.track_id, version: t.media_version_id,
-        title: t.track.label || '第 ' + (t.track.ordinal ?? i + 1) + ' 集', album: t.item.title, duration: t.track.duration_ms });
-    });
-    if (current < queue.length) r.playQueue(queue, current);
+  private playFrom(index: number, exact: boolean = true): void {
+    const order = favoriteOrder(this.tracks, index, exact);
+    if (order.index >= 0) r.playQueue(order.items, order.index, '收藏连播', exact);
     else r.message('已收藏的音频暂时无法播放');
   }
 
@@ -92,12 +85,12 @@ export struct AudioFavorites {
           Row() {
             caption({ text: this.tracks.length + ' 集', color: r.p.muted })
             Blank()
-            pill({ text: '全部播放', icon: $r('app.media.ic_play_arrow'), p: r.p, tap: () => this.playFrom(0) })
+            pill({ text: '全部播放', icon: $r('app.media.ic_play_arrow'), p: r.p, tap: () => this.playFrom(0, false) })
           }.width('100%').margin({ bottom: 8 })
           ForEach(this.tracks, (t: TrackFavorite, i: number) => {
             BookRow({ book: t.item, trackId: t.track.track_id, title: t.track.label ?? '第 ' + t.track.ordinal + ' 集',
-              subtitle: t.item.title + ' · ' + (t.playable ? clock(t.track.duration_ms) : '暂不可用'),
-              play: t.playable && t.media_version_id === t.item.media_version_id,
+              subtitle: t.item.title + ' · ' + (playableFavorite(t) ? clock(t.track.duration_ms) : '暂不可用'),
+              play: playableFavorite(t),
               listen: () => this.playFrom(i) })
           }, (t: TrackFavorite) => t.item.item_id + '/' + t.track.track_id)
         } else { hint({ title: '还没有收藏音频' }) }

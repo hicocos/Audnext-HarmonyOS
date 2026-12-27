@@ -1374,12 +1374,12 @@ export class Reader {
     } else this.player?.open(book.item_id, at, true, undefined, at !== undefined ? book.media_version_id : undefined, chapterStart);
   }
 
-  playQueue(items: QueueItem[], index: number, title: string = '收藏连播'): void {
+  playQueue(items: QueueItem[], index: number, title: string = '收藏连播', exact: boolean = false): void {
     if (!items.length) return;
     this.panel = '';
     this.expanded = this.expanded || !this.sideAllowed;
     this.bars();
-    this.player?.playQueue(items, index, title);
+    this.player?.playQueue(items, index, title, exact);
   }
 
   get mayDownload(): boolean {

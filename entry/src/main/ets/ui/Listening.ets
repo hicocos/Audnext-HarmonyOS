@@ -421,7 +421,7 @@ export struct ListeningPage {
           Divider().color(r.p.hairline).margin({ top: 5, bottom: 9 })
           Column() {
             if (this.state.queueSize) {
-              QueueDirectory({ current: this.state.queueIndex })
+              QueueDirectory({ current: this.state.queueIndex, order: r.player?.orderVersion ?? 0 })
             } else {
               Chapters({ book: this.state.book, time: r.player!.clock!, at: this.state.position,
                 inPlayer: true, marks: this.marks })

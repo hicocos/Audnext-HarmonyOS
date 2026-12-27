@@ -1,6 +1,6 @@
 import { Book, Collection, Entry, Page, Track, entryBook } from '../core/Models';
 import { catalog, episodeMatch, listCount, memberKey, missingEntries, playableEntry } from '../core/Library';
-import { QueueItem } from '../core/Player';
+import { collectionOrder } from '../core/PlayOrder';
 import { explain, safeId } from '../core/Site';
 import { clock } from '../core/Timeline';
 import { Books } from '../model/Books';
@@ -693,17 +693,10 @@ export struct CollectionPage {
   }
 
   private play(from: number): void {
-    const queue: QueueItem[] = [];
-    let index = 0;
-    this.items.forEach((e: Entry, i: number) => {
-      if (!playableEntry(e)) return;
-      queue.push({ itemId: e.item_id, track: e.track?.track_id, version: e.media_version_id,
-        source: this.list?.local ? 'offline' : undefined,
-        title: e.track ? audioTitle(e.track, i) : e.title, album: e.track ? e.title : '整本专辑',
-        duration: e.track?.duration_ms ?? e.preview?.duration_ms });
-      if (i < from) index++;
-    });
-    if (index < queue.length) r.playQueue(queue, index, this.list?.name || '书单连播');
+    if (!this.list) return;
+    const queue = collectionOrder(this.items, this.list.collection_id, !!this.list.local);
+    const index = this.items.slice(0, from).filter(playableEntry).length;
+    if (index < queue.length) r.playQueue(queue, index, this.list.name || '书单连播', true);
     else r.message('没有可播放的内容');
   }
 

@@ -429,7 +429,7 @@ export struct PlayerPanel {
       SoundPanel()
     } else if (this.panel === 'chapters' && this.state.queueSize) {
       ReaderSheet({ title: this.state.queueTitle, scroll: false }) {
-        QueueDirectory({ current: this.state.queueIndex }).width('100%').height(r.height * 0.68)
+        QueueDirectory({ current: this.state.queueIndex, order: r.player?.orderVersion ?? 0 }).width('100%').height(r.height * 0.68)
           .padding({ left: 19, right: 19, bottom: r.bottom + 12 })
       }
     } else if (this.panel === 'chapters' && this.state.book && r.player?.clock) {

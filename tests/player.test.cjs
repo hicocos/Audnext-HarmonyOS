@@ -745,3 +745,52 @@ test('chapter taps and transport controls apply the intro, while a bookmark rema
   await player.seekChapter(0)
   assert.equal(player.snapshot.position,4000)
 })
+
+test('favorite transitions recheck membership, respect exact picks and never play past a removed timer target', async () => {
+  const {player,output} = setup()
+  const entries = lineup.slice(0,2).map(row => ({...row, favorite:true}))
+  const get = player.api.client.get.bind(player.api.client)
+  let saved = ['two'], calls = 0
+  player.api.client.get = async (path,signal) => {
+    if (path !== 'me/track-favorites/book') return get(path,signal)
+    calls++
+    return {media_version_id:'v1', track_ids:saved}
+  }
+  await player.playQueue(entries,0,'连播',true)
+  assert.match(player.snapshot.error,/已移除/)
+  assert.equal(output.sources.length,0)
+  await player.playQueue(entries)
+  assert.equal(player.snapshot.queueIndex,1)
+  assert.equal(calls,2)
+  saved = ['one','two']
+  await player.playQueue(entries)
+  player.sleep(0,2)
+  saved = ['one']
+  output.events.completed()
+  await player.settled()
+  assert.equal(player.snapshot.message,'已听完')
+  assert.equal(player.snapshot.timerItems,0)
+  assert.equal(output.sources.length,2)
+  assert.equal(calls,4)
+})
+
+test('selected collection follows edits at the original end without falling through to an entire album', async () => {
+  const {collectionOrder} = require('../.cache/tests/PlayOrder')
+  const {player,output} = setup()
+  const get = player.api.client.get.bind(player.api.client)
+  const items = timeline.tracks.map(track => ({item_id:'book', title:'小径', media_version_id:'v1', track}))
+  const list = {collection_id:'list', name:'晚风', revision:1, items:items.slice(0,1)}
+  player.api.client.get = async (path,signal) => path.startsWith('me/collections?') ? {items:[list]} : get(path,signal)
+  await player.playQueue(collectionOrder(list.items, 'list', false))
+  assert.equal(player.snapshot.queueSize,1)
+  list.items = items
+  output.events.completed()
+  await player.settled()
+  assert.equal(player.snapshot.queueIndex,1)
+  assert.equal(player.snapshot.chapter.chapter_id,'two')
+  assert.equal(player.snapshot.singleTrack,true)
+  output.events.completed()
+  await player.settled()
+  assert.equal(player.snapshot.message,'已听完')
+  assert.equal(output.sources.length,2)
+})

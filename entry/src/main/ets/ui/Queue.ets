@@ -8,12 +8,16 @@ import { IndexSource } from './Chapters';
 @ComponentV2
 export struct QueueDirectory {
   @Param current: number = 0;
+  @Param order: number = 0;
   @Local rows: QueueItem[] = [];
   private controller: Scroller = new Scroller();
   private source: IndexSource = new IndexSource();
   private timer = -1;
 
-  aboutToAppear(): void {
+  aboutToAppear(): void { this.refresh(); }
+
+  @Monitor('order')
+  refresh(): void {
     this.rows = r.player?.lineup ?? [];
     this.source.reset(this.rows.map((_item: QueueItem, index: number) => index));
     this.locate();
@@ -67,7 +71,7 @@ export struct QueueDirectory {
       List({ scroller: this.controller, space: 5 }) {
         LazyForEach(this.source, (index: number) => {
           ListItem() { this.row(index) }
-        }, (index: number) => 'queue-' + index)
+        }, (index: number) => 'queue-' + this.order + '-' + index)
       }.width('100%').layoutWeight(1).cachedCount(5).scrollBar(BarState.Auto)
     }.width('100%').height('100%')
   }

@@ -1,5 +1,6 @@
 import { SkipSettings } from './SkipStore';
 import { Cancellation } from './Cancel';
+import { QueueSelection, resolveOrder } from './PlayOrder';
 import { rateAllowed } from './AudioSettings';
 import { SleepRecord, sleepRecord } from './Practice';
 import { Downloads, OfflineCopy } from './Downloads';
@@ -84,6 +85,9 @@ export interface QueueItem {
   track?: string;
   version?: string;
   chapterStart?: boolean;
+  favorite?: boolean;
+  collection?: string;
+  member?: string;
 }
 
 interface Active {
@@ -141,6 +145,7 @@ export class Player {
   private queue: QueueItem[] = [];
   private queueIndex = -1;
   private order = 0;
+  private pendingOrder?: QueueSelection;
   private queueTitle = '';
   private queueStop = -1;
   private bedtime?: SleepRecord;
@@ -320,6 +325,7 @@ export class Player {
 
   private clearQueue(): void {
     this.order++;
+    this.pendingOrder = undefined;
     if (this.queueStop >= 0) this.now.timerEnd = 0;
     this.queue = [];
     this.queueTitle = '';
@@ -327,19 +333,58 @@ export class Player {
     this.queueStop = -1;
   }
 
-  playQueue(items: QueueItem[], index: number = 0, title: string = '收藏连播'): Promise<void> {
+  playQueue(items: QueueItem[], index: number = 0, title: string = '收藏连播', exact: boolean = false): Promise<void> {
     if (!items[index]) return Promise.resolve();
     this.clearQueue();
     this.queue = items.slice();
     this.queueTitle = title;
-    return this.selectQueue(index);
+    return this.selectQueue(index, exact);
   }
 
-  selectQueue(index: number): Promise<void> {
-    if (!this.queue[index]) return Promise.resolve();
+  selectQueue(index: number, exact: boolean = false, advance: boolean = false): Promise<void> {
+    const entry = this.queue[index];
+    if (!entry) return Promise.resolve();
     if (this.queueStop >= 0 && index > this.queueStop) this.sleep(0);
+    this.pendingOrder = entry.favorite || entry.collection ? { previous: this.queueIndex, exact, advance } : undefined;
     this.queueIndex = index;
-    return this.openEntry(this.queue[index], true);
+    return this.openEntry(entry, true);
+  }
+
+  private async checkSelection(selection: QueueSelection, entry: QueueItem, id: number): Promise<QueueItem | undefined> {
+    const original = this.queueIndex;
+    const result = await resolveOrder(this.api.client, this.queue, original, this.queueStop, selection, this.signal);
+    if (id !== this.generation) return undefined;
+    if (result.index < 0) {
+      if (!selection.advance || selection.previous < 0) {
+        throw new Error(selection.exact ? '这条音频已移除或暂不可播放，请刷新后重试' : '没有可以继续播放的音频');
+      }
+      // No eligible entry before the timer boundary. Keep the completed album
+      // on screen and let the next explicit play start after that boundary.
+      this.pendingOrder = undefined;
+      this.desired = this.queue[selection.previous];
+      const until = this.queueStop >= 0 ? this.queueStop : this.queue.length - 1;
+      this.queue.splice(selection.previous + 1, until - selection.previous);
+      this.queueIndex = selection.previous;
+      this.order++;
+      this.wants = false;
+      if (this.now.timerAt || this.now.timerEnd || this.queueStop >= 0) this.endTimer();
+      this.now.loading = false;
+      this.now.message = '已听完';
+      this.emit();
+      return undefined;
+    }
+    if (result.items !== this.queue) {
+      if (this.queueStop >= 0) {
+        this.queueStop = Math.min(result.items.length - 1, result.index + this.queueStop - original);
+      }
+      this.queue = result.items;
+      this.queueTitle = result.title || this.queueTitle;
+      this.order++;
+    } else if (entry.favorite && original !== result.index) {
+      this.onMessage?.('已跳过失效的收藏音频');
+    }
+    this.queueIndex = result.index;
+    return this.queue[result.index];
   }
 
   switchSource(source: 'offline' | 'online'): Promise<void> {
@@ -372,6 +417,25 @@ export class Player {
     return this.command(id, async () => {
       await this.detach();
       if (id !== this.generation) return;
+      const selection = this.pendingOrder;
+      if (selection && entry.source !== 'offline' && this.downloads?.network() !== 'offline') {
+        this.now.message = entry.favorite ? '正在核对收藏音频' : '正在读取书单';
+        this.emit();
+        try {
+          const selected = await this.checkSelection(selection, entry, id);
+          if (!selected || id !== this.generation) return;
+          entry = selected;
+        } catch (e) {
+          if (!(e instanceof NetworkError) || id !== this.generation || entry.source === 'online' ||
+            !entry.version || !this.downloads?.usable(entry.itemId, entry.version)) throw e;
+          entry = { ...entry, source: 'offline' };
+        }
+      }
+      if (id !== this.generation) return;
+      if (selection) {
+        this.pendingOrder = undefined;
+        this.desired = entry;
+      }
       const speed = this.speedFor?.(entry.itemId) ?? this.chosenRate;
       this.chosenRate = rateAllowed(speed) ? speed : 1;
       if (!continuing) {
@@ -1106,8 +1170,10 @@ export class Player {
           active.clock.point(active.clock.data.duration_ms)));
       }
       const next = this.queue[this.queueIndex + 1];
-      if (next && this.wants && this.automatic) {
-        this.selectQueue(this.queueIndex + 1);
+      const tail = this.queue[this.queueIndex];
+      const refreshTail = tail?.collection && tail.source !== 'offline' && this.downloads?.network() !== 'offline';
+      if ((next || refreshTail) && this.wants && this.automatic) {
+        this.selectQueue(next ? this.queueIndex + 1 : this.queueIndex, false, true);
         return;
       }
       if (this.now.timerAt || this.now.timerEnd || this.queueStop >= 0) this.endTimer();
