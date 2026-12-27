@@ -1,11 +1,12 @@
 import { Book, Entity } from '../core/Models';
-import { CatalogWindow, Query, readPage } from '../core/Library';
+import { Query, readPage } from '../core/Library';
+import { matchesBook, offlineTitles } from '../core/Orders';
 import { explain } from '../core/Site';
 import { parseBookLink } from '../core/Sharing';
 import { Books } from '../model/Books';
 import { r, Route } from '../model/Reader';
 import { Glass, action, caption, glyph } from './Theme';
-import { backTitle, BookRow, failure, hint, loading, reach, section, Segments, tiles } from './Common';
+import { backTitle, BookRow, failure, hint, link, loading, section, Segments, tiles } from './Common';
 import { libraryChoice } from './Discover';
 import { option, ReaderSheet } from './Drawer';
 
@@ -38,6 +39,7 @@ export struct FindPage {
   @Local focused: boolean = false;
   @Local words: string[] = [];
   @Local revision: number = 0;
+  @Local shown: number = 48;
   private request: number = 0;
   private delayed: number = -1;
   private numbered: boolean = true;
@@ -62,10 +64,36 @@ export struct FindPage {
     return this.route.name === 'entity';
   }
 
+  @Computed
+  get ready(): Book[] {
+    return offlineTitles(r.copies, this.data.history).filter((b: Book) =>
+      !this.data.library || b.library_id === this.data.library);
+  }
+
+  @Computed
+  get localOnly(): boolean { return !r.connected || this.scope === 3; }
+
+  @Computed
+  get offlineState(): string {
+    return (r.connected ? 'on' : 'off') + '/' +
+      this.ready.map((v: Book) => v.item_id + '/' + v.media_version_id).join(',');
+  }
+
+  @Monitor('offlineState')
+  networkChanged(): void {
+    if (r.books !== this.data) return;
+    if (!this.ready.length && this.scope === 3) this.scope = 0;
+    if (!r.connected || this.scope === 3 || !this.books.length || this.localResults) this.load([]);
+  }
+
+  private localResults = false;
+
   @Monitor('data.library')
   changed(): void {
-    this.history();
-    this.load([]);
+    if (r.books === this.data) {
+      this.history();
+      this.load([]);
+    }
   }
 
   private history(): void {
@@ -120,6 +148,16 @@ export struct FindPage {
     }
     this.busy = true;
     this.error = '';
+    this.shown = 48;
+    this.localResults = !r.connected || this.scope === 3;
+    if (this.localResults) {
+      const name = this.entity() ? this.route.label : this.query;
+      this.books = this.ready.filter((b: Book) => matchesBook(b, name));
+      this.people = [];
+      this.apply([], 1, 0, undefined, this.numbered);
+      this.busy = false;
+      return;
+    }
     const category = this.entity() ? this.route.arg.split('/')[0] : fields[this.scope];
     const query: Query = {
       library: this.data.library, text: this.query, sort: this.sort, category,
@@ -165,7 +203,8 @@ export struct FindPage {
   searchBox() {
     Row({ space: 8 }) {
       glyph({ icon: $r('app.media.ic_search'), color: r.p.muted, size: 21 })
-      TextInput({ text: this.query, placeholder: this.scope ? '搜索' + scopes[this.scope] : '搜索书名、作者或演播者' })
+      TextInput({ text: this.query, placeholder: this.localOnly ? '搜索已下载的书名、作者或演播者' :
+        this.scope ? '搜索' + scopes[this.scope] : '搜索书名、作者或演播者' })
         .fontSize(15).fontColor(r.p.ink).placeholderFont({ size: 15 }).placeholderColor(r.p.muted)
         .caretColor(r.p.primary).backgroundColor(Color.Transparent).layoutWeight(1).padding(0).maxLength(3000)
         .enterKeyType(EnterKeyType.Search).height(46)
@@ -254,23 +293,36 @@ export struct FindPage {
       Column() {
         if (this.query.includes('://')) {
           hint({ title: this.error || '已识别 Audnext 书籍链接', message: this.error ? '链接只应包含站点、书目和可选的分享位置。' : '打开后可以查看详情和分享位置。' })
-        } else if (this.error) { failure({ message: this.error, retry: () => this.load(this.trail) }) }
+        } else if (this.error) {
+          failure({ message: this.error, retry: () => this.load(this.trail) })
+          if (this.ready.length && !this.localOnly) {
+            link({ label: '在本机下载中查找', tap: () => { this.scope = 3; this.load([]); } })
+          }
+        }
         else if (this.busy && !this.books.length && !this.people.length) { loading({}) }
+        else if (this.localOnly && !this.books.length) {
+          hint({ title: this.ready.length ? '本机没有匹配的书目' : '还没有可离线收听的书', icon: $r('app.media.ic_search_off') })
+        }
         else if (!this.books.length && !this.people.length) {
           hint({ title: '没有找到匹配的' + scopes[this.scope], message: '试试其他关键词或书库。', icon: $r('app.media.ic_search_off') })
-        } else if (this.scope > 0) {
+        } else if (!this.localOnly && this.scope > 0) {
           ForEach(this.people, (entity: Entity) => {
             this.person(entity)
           }, (e: Entity) => e.entity_id + '/' + this.revision)
         } else if (r.prefs.grid) {
-          tiles({ books: this.books })
+          tiles({ books: this.books.slice(0, this.shown), open: (b: Book) => { this.remember(); r.go('detail', b.item_id); } })
         } else {
-          ForEach(this.books, (book: Book) => {
-            BookRow({ book: book, open: () => { this.remember(); r.go('detail', book.item_id); } })
+          ForEach(this.books.slice(0, this.shown), (book: Book) => {
+            BookRow({ book: book, open: () => { this.remember(); r.go('detail', book.item_id); }, listen: () => {
+              this.remember();
+              if (this.localOnly) r.listenLocal(book.item_id);
+              else r.play(book);
+            } })
           }, (b: Book) => b.item_id + '/' + this.revision)
         }
       }.width('100%').padding({ left: 19, right: 19, bottom: 10 })
     }.layoutWeight(1).width('100%').align(Alignment.Top).scrollBar(BarState.Off)
+      .onReachEnd(() => { if (this.shown < this.books.length) this.shown += 48; })
       .onScrollStart(() => { if (this.focused) this.getUIContext().getFocusController().clearFocus(); })
   }
 
@@ -299,20 +351,32 @@ export struct FindPage {
       Column() {
         Row() {
           backTitle({ title: this.entity() ? this.route.label : '找书' })
-          libraryChoice(this.data)
+          if (this.localOnly && r.copies.length) { link({ label: '下载中心', tap: () => r.go('downloads') }) }
+          else if (r.connected) { libraryChoice(this.data) }
         }.width('100%').padding({ left: 6, right: 12 })
         if (!this.entity()) {
           Column() {
             this.searchBox()
             Row().height(12)
-            Segments({ labels: scopes, index: this.scope, choose: (i: number) => {
-              this.scope = i;
-              this.search(this.query, true);
-            } })
+            if (!r.connected) {
+              caption({ text: this.ready.length ? '网络已断开，正在搜索本机下载' : '网络已断开', color: r.p.primary })
+            } else {
+              Segments({ labels: this.ready.length ? scopes.concat(['本机']) : scopes, index: this.scope, choose: (i: number) => {
+                this.scope = i;
+                this.search(this.query, true);
+              } })
+            }
             Row().height(3)
           }.padding({ left: 19, right: 19 }).width('100%')
         }
-        if (!this.scope) { this.tools() }
+        if (this.localOnly) {
+          Row() {
+            caption({ text: '本机可听 · ' + this.books.length + ' 本', color: r.p.muted })
+            Blank()
+            action({ icon: r.prefs.grid ? $r('app.media.ic_view_list') : $r('app.media.ic_grid_view'),
+              label: r.prefs.grid ? '切换为列表' : '切换为网格', color: r.p.muted, tap: () => r.settings(p => { p.grid = !p.grid; }) })
+          }.height(51).width('100%').padding({ left: 19, right: 6 })
+        } else if (!this.scope) { this.tools() }
         this.results()
         if (this.next || this.trail.length || this.total > 1) { this.pagination() }
       }.width('100%').height('100%').padding({ bottom: r.bottom + 83 })

@@ -84,3 +84,13 @@ test('home and shelf resume valid copies by listening order and ignore stale ver
   assert.deepEqual(all.map(b => b.card?.progress_ms), [12000, 13000, undefined])
   assert.equal(copy.item.card, undefined)
 })
+
+test('local search combines all search words across title, author, narrator and series fields', () => {
+  const {matchesBook} = require('../.cache/tests/Orders')
+  const sample = {...book, authors:[{name:'南山'}], narrators:[{name:'Jo'}], series:[{name:'星群'}]}
+  assert.ok(matchesBook(sample,' JO '))
+  assert.ok(matchesBook(sample,'  星群  海边  南   jo '))
+  assert.ok(!matchesBook(sample,'星群 海边 北'))
+  assert.ok(matchesBook({title:'山川',card:{authors:['南山'],narrators:['舟舟']}},'山 舟'))
+  assert.ok(matchesBook(book,' '))
+})

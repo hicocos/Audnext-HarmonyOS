@@ -1,5 +1,6 @@
 import { Download, humanBytes, validCopy } from '../core/Downloads';
-import { Book, people } from '../core/Models';
+import { Book } from '../core/Models';
+import { matchesBook } from '../core/Orders';
 import { stamp } from '../core/History';
 import { r } from '../model/Reader';
 import { action, caption, Glass, glyph, pill } from './Theme';
@@ -120,7 +121,7 @@ export struct DownloadCenter {
     const q = this.query.trim().toLowerCase();
     const chosen = r.copies.filter((row: Download) => {
       const book = row.item;
-      if (q && ![book.title, people(book), people(book, true)].join(' ').toLowerCase().includes(q)) return false;
+      if (!matchesBook(book, q)) return false;
       if (this.filter === 1) return validCopy(row, this.now);
       if (this.filter === 2) return incomplete(row) || row.status === 'paused';
       if (this.filter === 3) return waiting(row, this.now);

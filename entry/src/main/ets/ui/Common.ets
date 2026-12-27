@@ -68,6 +68,7 @@ interface StripArgs {
 
 interface TilesArgs {
   books: Book[];
+  open?: (book: Book) => void;
 }
 
 export function columns(): number {
@@ -315,7 +316,10 @@ export function strip($$: StripArgs) {
 export function tiles($$: TilesArgs) {
   Flex({ wrap: FlexWrap.Wrap, alignItems: ItemAlign.Start, space: { main: LengthMetrics.vp(12), cross: LengthMetrics.vp(16) } }) {
     ForEach($$.books, (book: Book) => {
-      Tile({ book: book, side: tileWidth() })
+      Tile({ book: book, side: tileWidth(), open: () => {
+        if ($$.open) $$.open(book);
+        else r.go('detail', book.item_id);
+      } })
     }, (book: Book) => book.item_id + '/' + (book.media_version_id ?? ''))
   }.width('100%')
 }

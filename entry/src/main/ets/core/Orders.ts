@@ -1,6 +1,6 @@
 import { Download, validCopy } from './Downloads';
 import { memberKey } from './Library';
-import { Book, Collection, Entry, Track } from './Models';
+import { Book, Collection, Entry, people, Track } from './Models';
 import { ApiError, NetworkError, safeId } from './Site';
 import { Store } from './Store';
 import { Resume } from './Sync';
@@ -22,6 +22,14 @@ export function offlineTitles(copies: Download[], history: Resume[], recentOnly:
   }
   if (!recentOnly) ready.forEach(row => books.push(row.item));
   return books;
+}
+
+export function matchesBook(book: Book, text: string): boolean {
+  const words = text.trim().toLowerCase().split(/\s+/).filter(Boolean);
+  if (!words.length) return true;
+  const fields = [book.title, people(book), people(book, true)].concat(book.series?.map(s => s.name) ?? [])
+    .map(s => s.toLowerCase());
+  return words.every(word => fields.some(field => field.includes(word)));
 }
 
 function episode(entry: Entry): boolean {

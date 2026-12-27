@@ -96,7 +96,7 @@ export function compact(book: Book): Book {
   return {
     item_id: book.item_id, title: book.title, media_version_id: book.media_version_id,
     duration_ms: book.duration_ms, cover: book.cover, card: book.card, library_id: book.library_id,
-    authors: book.authors, narrators: book.narrators
+    authors: book.authors, narrators: book.narrators, series: book.series
   };
 }
 

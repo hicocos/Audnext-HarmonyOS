@@ -1,10 +1,12 @@
 import { Book, people } from '../core/Models';
+import { offlineTitles } from '../core/Orders';
+import { discover } from '../core/Library';
 import { clock } from '../core/Timeline';
 import { Books } from '../model/Books';
 import { r } from '../model/Reader';
-import { action, alpha, Glass, glyph, mix } from './Theme';
+import { action, alpha, caption, Glass, glyph, mix } from './Theme';
 import { Cover, coverTint } from './Cover';
-import { active, failure, hint, loading, reach, section, strip } from './Common';
+import { active, failure, hint, link, loading, reach, section, strip } from './Common';
 
 @Builder
 export function libraryChoice(data: Books) {
@@ -88,15 +90,32 @@ export struct DiscoverPage {
   private controller: SwiperController = new SwiperController();
 
   aboutToAppear(): void {
-    if (!this.data.picks.length && !this.data.loadingPicks) this.data.discover();
+    this.load();
+  }
+
+  @Computed
+  get online(): boolean { return r.connected; }
+
+  @Monitor('online')
+  load(): void {
+    this.slot = 0;
+    if (r.connected && this.data === r.books && !this.data.picks.length && !this.data.loadingPicks) this.data.discover();
+  }
+
+  @Computed
+  get picks(): Book[] {
+    if (r.connected) return this.data.picks;
+    const books = offlineTitles(r.copies, this.data.history).filter((b: Book) =>
+      !this.data.library || b.library_id === this.data.library);
+    return discover(books, new Date().toDateString()).slice(0, 30);
   }
 
   private get stripSize(): number {
-    return Math.min(Math.max(3, Math.floor(this.data.picks.length / 2)), 12);
+    return Math.min(Math.max(3, Math.floor(this.picks.length / 2)), 12);
   }
 
   private carousel(): Book[] {
-    const list = this.data.picks;
+    const list = this.picks;
     return list.length <= this.stripSize + 1 ? list : list.slice(0, 1).concat(list.slice(1 + this.stripSize));
   }
 
@@ -114,12 +133,17 @@ export struct DiscoverPage {
       Row() {
         Text('发现').fontSize(24).fontWeight(FontWeight.Bold).fontColor(r.p.ink).layoutWeight(1)
         action({ icon: $r('app.media.ic_search'), label: '找书', color: r.p.ink, tap: () => r.go('find') })
-        libraryChoice(this.data)
+        if (this.online) { libraryChoice(this.data) }
+        else if (r.copies.length) { link({ label: '本机下载', tap: () => r.go('downloads') }) }
       }.height(61).width('100%').padding({ left: 19, right: 10 })
       Refresh({ refreshing: this.pulling }) {
         Scroll() {
           Column() {
-            if (this.data.picks.length) {
+            if (!this.online) {
+              caption({ text: this.picks.length ? '从本机下载中挑一本听' : '网络未连接', color: r.p.primary })
+              Row().height(12)
+            }
+            if (this.picks.length) {
               Swiper(this.controller) {
                 ForEach(this.carousel(), (book: Book) => {
                   Spotlight({ book: book, many: this.carousel().length > 1, another: (): void => { this.controller.showNext(); } })
@@ -132,6 +156,8 @@ export struct DiscoverPage {
                     .backgroundColor(i === this.slot % 6 ? r.p.primary : alpha(r.p.muted, 0.25))
                 }, (b: Book) => b.item_id)
               }.height(20)
+            } else if (!this.online) {
+              hint({ title: '本机没有可离线播放的书', message: '联网后可在书籍详情页下载获授权的书籍。' })
             } else if (this.data.loadingPicks) {
               loading({})
             } else if (this.data.discoverError) {
@@ -139,26 +165,34 @@ export struct DiscoverPage {
             } else {
               hint({ title: '暂无可播放的书目', message: '可以切换书库再看看。' })
             }
-            Row({ space: 10 }) {
-              this.browse('作者', $r('app.media.ic_edit_note'), r.p.primary, 'authors')
-              this.browse('演播者', $r('app.media.ic_mic'), r.p.orange, 'narrators')
-            }.width('100%').padding({ top: 17, bottom: 14 })
-            if (this.data.picks.length > 1) {
-              section({ title: this.data.unheard ? '还没听过' : '换个故事', label: '查看全部',
-                more: () => r.go('find', this.data.unheard ? 'not_started' : '') })
-              strip({ books: this.data.picks.slice(1, this.stripSize + 1) })
+            if (this.online) {
+              Row({ space: 10 }) {
+                this.browse('作者', $r('app.media.ic_edit_note'), r.p.primary, 'authors')
+                this.browse('演播者', $r('app.media.ic_mic'), r.p.orange, 'narrators')
+              }.width('100%').padding({ top: 17, bottom: 14 })
             }
-            Row({ space: 13 }) {
-              glyph({ icon: $r('app.media.ic_auto_stories'), color: r.p.primary, size: 23 })
-              Column({ space: 3 }) {
-                Text('浏览全部书目').fontSize(16).fontColor(r.p.ink)
-                Text(this.data.libraryName).fontSize(13).fontColor(r.p.muted)
-              }.alignItems(HorizontalAlign.Start).layoutWeight(1)
-              glyph({ icon: $r('app.media.ic_chevron_right'), color: r.p.muted, size: 18 })
-            }.width('100%').padding(11).margin({ top: 12 }).onClick(() => r.go('find'))
+            if (this.picks.length > 1) {
+              section({ title: !this.online ? '更多离线书籍' : this.data.unheard ? '还没听过' : '换个故事', label: '查看全部',
+                more: () => { if (!r.connected) r.go('downloads'); else r.go('find', this.data.unheard ? 'not_started' : ''); } })
+              strip({ books: this.picks.slice(1, this.stripSize + 1) })
+            }
+            if (this.online) {
+              Row({ space: 13 }) {
+                glyph({ icon: $r('app.media.ic_auto_stories'), color: r.p.primary, size: 23 })
+                Column({ space: 3 }) {
+                  Text('浏览全部书目').fontSize(16).fontColor(r.p.ink)
+                  Text(this.data.libraryName).fontSize(13).fontColor(r.p.muted)
+                }.alignItems(HorizontalAlign.Start).layoutWeight(1)
+                glyph({ icon: $r('app.media.ic_chevron_right'), color: r.p.muted, size: 18 })
+              }.width('100%').padding(11).margin({ top: 12 }).onClick(() => r.go('find'))
+            }
           }.width('100%').padding({ top: 6, left: 19, right: 19, bottom: reach() })
         }.width('100%').height('100%').align(Alignment.Top).scrollBar(BarState.Off)
       }.layoutWeight(1).onRefreshing(() => {
+        if (!this.online) {
+          this.pulling = false;
+          return;
+        }
         this.pulling = true;
         this.data.discover().finally(() => { this.pulling = false; });
       })
