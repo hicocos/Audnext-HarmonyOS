@@ -1,0 +1,144 @@
+const test = require('node:test')
+const assert = require('node:assert/strict')
+const { createHash } = require('node:crypto')
+const { canDownload } = require('../.cache/tests/Library')
+const { PlaybackApi } = require('../.cache/tests/Playback')
+const { Journal, SyncEngine } = require('../.cache/tests/Sync')
+const { allowedTime, checkManifest, compatible, Downloads, fetchAudio, fileKey, validCopy } = require('../.cache/tests/Downloads')
+const { response, fixture, MemoryStore, services, timeline } = require('./fixtures.cjs')
+
+const digest = data => createHash('sha256').update(data).digest('hex')
+const bytes = Buffer.alloc(610000,0x43)
+const data = [bytes,Buffer.alloc(17210,0x51)]
+const site = { name:'Test', web_download:true, web_playback:true }
+const book = { item_id:'item', media_version_id:'v1',title:'两轨',permissions:{play:true,download:true}, availability:'available',timeline }
+const files = data.map((b,i)=>({
+  resource_id:'audio'+i,track_ids:[timeline.tracks[i].track_id],content_type:'audio/mpeg',url:'/api/v1/media/v1/downloads/audio'+i,
+  length_bytes:b.length,etag:'"media-'+i+'"',sha256:digest(b)
+}))
+const manifest = {item_id:'item',media_version_id:'v1',offline_valid_until:new Date(Date.now()+3600000).toISOString(),files,timeline}
+
+class Disk {
+  files = new Map()
+  async bytes(k){return this.files.get(k)?.length??0}
+  async append(k,position,chunk){
+    if(position)assert.equal(position,this.files.get(k).length)
+    this.files.set(k,Buffer.concat([position?this.files.get(k):Buffer.alloc(0),Buffer.from(chunk)]))
+  }
+  async remove(k){this.files.delete(k)}
+  async digest(k){return digest(this.files.get(k))}
+  async free(){return 1024*1024*4}
+}
+
+function ranged(req,index) {
+  const file=files[index]
+  assert.equal(req.headers['If-Match'],file.etag)
+  const [a,b]=req.headers.Range.slice(6).split('-').map(Number)
+  return response(data[index].subarray(a,b+1),206,[],{
+    'content-length':String(b-a+1),
+    'content-range':'bytes '+a+'-'+b+'/'+data[index].length,etag:file.etag
+  })
+}
+
+test('a fresh book grant is required, including when a legacy site omits web_download',()=>{
+  assert.ok(canDownload(site,book))
+  assert.ok(canDownload({name:'legacy'},book))
+  for(const patch of [{maintenance:true},{web_download:false}])assert.ok(!canDownload({...site,...patch},book))
+  for(const change of [{availability:'processing'},{permissions:{play:true}},{timeline:undefined},
+    {media_version_id:'revised'},{card:{has_audio:false}},{permissions:{download:false}}]){
+    assert.equal(canDownload(site,{...book,...change}),false)
+  }
+})
+
+test('manifests pin every track, file, strong validator and exact API route',()=>{
+  assert.equal(checkManifest(manifest,'item','v1'),data[0].length+data[1].length)
+  for (const change of [{url:'https://other.example/'+files[0].url},{url:'/api/v1/media/v2/downloads/audio0'},
+    {resource_id:'../escape'},{url:files[1].url},{track_ids:['two']},{track_ids:['one','two']},{etag:'W/"x"'},
+    {etag:'""'},{etag:'"x\n"'},{sha256:'00'},{length_bytes:-1},{length_bytes:3.1}]){
+    assert.throws(()=>checkManifest({...manifest,files:[{...files[0],...change},files[1]]},'item','v1'))
+  }
+  assert.throws(()=>checkManifest({...manifest,offline_valid_until:'invalid'},'item','v1'))
+  assert.ok(compatible(manifest,{ ...manifest, files:files.map(f=>({...f,etag:'"rotated"'})).reverse(),
+    timeline:Object.fromEntries(Object.entries(timeline).reverse()) }))
+  assert.ok(!compatible(manifest,{...manifest,files:[{...files[0],sha256:'0'.repeat(64)},files[1]]}))
+  assert.notEqual(fileKey(services,'one','v1',files[0]),fileKey(services,'two','v1',files[0]))
+  assert.equal(allowedTime({...manifest,offline_valid_until:new Date(100*86400000).toISOString()},1),30*86400000+1)
+})
+
+test('pause then resume requests the exact missing suffix and verifies the assembled SHA-256',async()=>{
+  const disk=new Disk()
+  let active=true
+  const {client,requests}=fixture(req=>ranged(req,0))
+  await assert.rejects(fetchAudio(client,files[0],disk,'k',()=>active,n=>{if(n>0)active=false}),/暂停/)
+  assert.equal(await disk.bytes('k'),524288)
+  active=true
+  await fetchAudio(client,files[0],disk,'k',()=>active,()=>{})
+  assert.equal(requests[1].headers.Range,'bytes=524288-609999')
+  assert.deepEqual(disk.files.get('k'),bytes)
+  disk.files.get('k')[1]=0
+  await assert.rejects(fetchAudio(client,files[0],disk,'k',()=>true,()=>{}),/校验失败/)
+  assert.equal(await disk.bytes('k'),0)
+})
+
+test('an ignored range replaces the entire file. A stale or truncated response cannot be appended',async()=>{
+  const disk=new Disk()
+  const {client}=fixture(()=>response(bytes,200,[],{'content-length':String(bytes.length),etag:files[0].etag}))
+  disk.files.set('k',Buffer.alloc(123,5))
+  await fetchAudio(client,files[0],disk,'k',()=>true,()=>{})
+  assert.deepEqual(disk.files.get('k'),bytes)
+  for(const fields of [{'content-length':'10'},{etag:'"wrong"'},{'content-range':'bytes 2-3/4'}]){
+    const {client}=fixture(req=>{const res=ranged(req,0);Object.assign(res.headers,fields);return res})
+    await assert.rejects(fetchAudio(client,files[0],disk,'other',()=>true,()=>{}))
+    assert.equal(await disk.bytes('other'),0)
+  }
+})
+
+function stack(handler) {
+  const disk = new Disk(), db = new MemoryStore()
+  const {client,requests} = fixture((req,path)=>{
+    const reply=handler?.(req,path)
+    if(reply!==undefined)return reply
+    if(path==='site')return response(site)
+    if(path==='items/item')return response(book)
+    if(path.endsWith('/download'))return response(manifest)
+    if(path.startsWith('media/'))return ranged(req,Number(path.at(-1)))
+    if(path==='playback/sessions')return response({code:'LIMIT_REACHED'},429)
+    if(path==='me/downloads/v1')return response(new Uint8Array(),204)
+    throw Error('unexpected '+path)
+  })
+  const journal=new Journal(client.owner,db,services)
+  const sync=new SyncEngine(client,journal,40)
+  const api=new PlaybackApi(client,journal,db,services)
+  const manager=new Downloads(client,db,services,disk,api,sync)
+  return {client,manager,disk,journal,db,requests}
+}
+
+test('metered downloads wait. A verified copy plays without a sync grant but a positive denial disables it',async()=>{
+  let revoked=false
+  const {manager,disk,requests}=stack((_,path)=>{if(revoked && path==='items/item')return response({},403)})
+  manager.network=()=> 'metered'
+  manager.enqueue(site,book)
+  await manager.run()
+  assert.equal(manager.find('item').status,'queued')
+  assert.equal(requests.length,0)
+  manager.network=()=> 'wifi'
+  await manager.run()
+  assert.ok(validCopy(manager.find('item')))
+  const row=manager.find('item')
+  assert.ok(!validCopy(row,row.expires))
+  assert.ok(!validCopy(row,row.checked-3600000))
+  manager.network=()=> 'offline'
+  const copy=await manager.open('item',site)
+  assert.equal(copy.localOnly,true)
+  assert.equal((await manager.window(copy,75000)).offset,15000)
+  manager.network=()=> 'wifi'
+  revoked=true
+  await assert.rejects(manager.review('item'))
+  assert.equal(manager.find('item').status,'denied')
+  await assert.rejects(manager.window(copy,0))
+  manager.network=()=> 'offline'
+  await assert.rejects(manager.open('item',site))
+  await manager.remove('item')
+  assert.equal(manager.list().length,0)
+  assert.equal(disk.files.size,0)
+})

@@ -1,0 +1,90 @@
+import { Profile } from '../core/Models';
+import { r } from '../model/Reader';
+import { Artwork } from '../platform/Artwork';
+import { action, caption, Glass, glyph } from './Theme';
+import { navRow, reach, section } from './Common';
+
+@Builder
+export function logoutButton() {
+  Button('退出当前账号').width('100%').height(49).fontSize(15).fontColor(r.p.danger)
+    .backgroundColor(Color.Transparent).border({ width: 1, color: r.p.muted, radius: 26 })
+    .margin({ top: 15 }).onClick(() => { r.panel = 'logout'; })
+}
+
+@ComponentV2
+export struct ProfilePage {
+  @Param @Require profile: Profile;
+  @Local portrait?: Artwork;
+
+  aboutToAppear(): void {
+    const id = this.profile.account.avatar_id;
+    if (id) r.art?.load('/api/v1/me/avatar/' + id, false).then((image?: Artwork) => { this.portrait = image; });
+  }
+
+  @Builder
+  card() {
+    Row({ space: 14 }) {
+      Stack() {
+        if (this.portrait) {
+          Image(this.portrait.pixels).objectFit(ImageFit.Cover).width('100%').height('100%')
+        } else {
+          Text(this.profile.account.username.slice(0, 1).toUpperCase())
+            .fontColor(r.p.onPrimary).fontSize(23).fontWeight(FontWeight.Bold)
+        }
+      }.width(58).height(58).borderRadius(29).backgroundColor(r.p.primary).clip(true)
+      Column({ space: 5 }) {
+        Text(this.profile.account.username).maxLines(1).fontSize(20).fontWeight(FontWeight.Bold)
+          .fontColor(r.p.dark ? '#C5F5E8' : '#043D33').textOverflow({ overflow: TextOverflow.Ellipsis })
+        caption({ text: this.profile.site.name, color: r.p.muted })
+      }.layoutWeight(1).alignItems(HorizontalAlign.Start)
+      glyph({ icon: $r('app.media.ic_swap_horiz'), color: r.p.primary, size: 24 })
+    }.width('100%').padding(20).attributeModifier(new Glass(r.p, 25, r.p.glass ? '' : r.p.selected))
+      .onClick(() => r.go('accounts'))
+  }
+
+  build() {
+    Column() {
+      Row() {
+        Text('我的').fontColor(r.p.ink).fontSize(24).fontWeight(FontWeight.Bold).layoutWeight(1)
+        action({ icon: $r('app.media.ic_settings'), label: '应用设置', color: r.p.ink, tap: () => r.go('settings') })
+      }.width('100%').height(61).padding({ left: 19, right: 7 })
+      Scroll() {
+        Column() {
+          this.card()
+          Row().height(11)
+          section({ title: '我的收听' })
+          Column() {
+            navRow({ icon: $r('app.media.ic_history'), name: '收听历史', tap: () => r.go('history') })
+            navRow({ icon: $r('app.media.ic_bar_chart'), name: '听书统计', tap: () => r.go('stats') })
+            navRow({ icon: $r('app.media.ic_calendar_month'), name: '收听足迹', tap: () => r.go('journal') })
+            navRow({ icon: $r('app.media.ic_bookmarks'), name: '书签汇总', tap: () => r.go('marks') })
+            if (r.showDownloads) {
+              navRow({ icon: $r('app.media.ic_offline_pin'), name: r.mayDownload ? '离线下载' : '本机副本',
+                detail: r.copies.length + ' 本', tap: () => r.go('downloads') })
+            }
+            navRow({ icon: $r('app.media.ic_sync'), name: '进度同步', tap: () => r.go('sync'),
+              detail: r.syncBusy ? '同步中' : r.pending > 0 ? r.pending + ' 条待同步' : '查看状态' })
+          }.width('100%').padding({ top: 12, bottom: 12, left: 8, right: 8 }).backgroundColor(r.p.card).borderRadius(21)
+          section({ title: '账号与设备' })
+          Column() {
+            navRow({ icon: $r('app.media.ic_dns'), name: '服务器与账号', tap: () => r.go('accounts'), detail: this.profile.site.name })
+            navRow({ icon: $r('app.media.ic_network_check'), name: '连接检查', tap: () => r.go('connection') })
+            navRow({ icon: $r('app.media.ic_devices_other'), name: '设备管理', tap: () => r.go('devices'),
+              detail: '上限 ' + (this.profile.account.limits?.device_limit ?? 1) + ' 台' })
+            navRow({ icon: $r('app.media.ic_shield'), name: '账号安全', tap: () => r.go('security') })
+            navRow({ icon: $r('app.media.ic_loyalty'), name: '积分与会员', tap: () => r.go('points') })
+          }.width('100%').padding(8).backgroundColor(r.p.card).borderRadius(21)
+          section({ title: '应用' })
+          Column() {
+            navRow({ icon: $r('app.media.ic_tune'), name: '播放与外观', tap: () => r.go('settings') })
+            navRow({ icon: $r('app.media.ic_notifications'), name: '消息中心', tap: () => r.go('messages'),
+              detail: r.books?.inbox.unread ? r.books!.inbox.unread + ' 条未读' : '' })
+            navRow({ icon: $r('app.media.ic_feedback'), name: '意见反馈', tap: () => r.go('feedback') })
+            navRow({ icon: $r('app.media.ic_info'), name: '关于 Audnext', tap: () => r.go('about'), detail: '0.0.1' })
+          }.width('100%').padding(8).backgroundColor(r.p.card).borderRadius(21)
+          logoutButton()
+        }.width('100%').padding({ left: 19, right: 19, bottom: reach() })
+      }.width('100%').layoutWeight(1).align(Alignment.Top).scrollBar(BarState.Off)
+    }.width('100%').height('100%')
+  }
+}

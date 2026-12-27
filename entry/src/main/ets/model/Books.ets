@@ -1,0 +1,282 @@
+import { SubtitleStore } from '../core/TimedText';
+import { Book, Bookmark, Collection, Entry, Home, Library, Page, Profile, entryBook } from '../core/Models';
+import { collectionBody, collectionPath, discover, favorites, Inbox, isFavorite, libraries, params,
+  allPages, catalog, missingEntries } from '../core/Library';
+import { ApiError, Client, explain, safeId } from '../core/Site';
+import { Store } from '../core/Store';
+import { Journal, Resume } from '../core/Sync';
+import { Notes } from '../core/Notes';
+import { NativeServices } from '../platform/Database';
+import { randomId } from '../platform/Network';
+
+@ObservedV2
+export class Books {
+  @Trace home?: Home;
+  @Trace recent: Book[] = [];
+  @Trace favoriteBooks: Book[] = [];
+  @Trace collections: Collection[] = [];
+  @Trace history: Resume[] = [];
+  @Trace unheard: boolean = true;
+  @Trace picks: Book[] = [];
+  @Trace libraries: Library[] = [];
+  @Trace library: string = '';
+  @Trace busy: boolean = false;
+  @Trace error: string = '';
+  @Trace discoverError: string = '';
+  @Trace shelfError: string = '';
+  @Trace loadingShelf: boolean = false;
+  @Trace loadingPicks: boolean = false;
+  @Trace announcement: string = '';
+  @Trace read: string = '';
+  @Trace inbox: Inbox = { unread: 0, items: [] };
+  @Trace favoritesMap: Map<string, boolean> = new Map();
+  @Trace favoriteBusy: Set<string> = new Set();
+  @Trace marksSignal: number = 0;
+  @Trace skipSignal: number = 0;
+  readonly subtitles: SubtitleStore;
+  readonly notes: Notes;
+  private api: Client;
+  private db: Store;
+  private journal: Journal;
+  private profile: Profile;
+  private noticeId: number = 0;
+  private listId: number = 0;
+  private homeId: number = 0;
+  private discoverId: number = 0;
+  private shelfId: number = 0;
+
+  constructor(client: Client, profile: Profile, db: Store, journal: Journal) {
+    this.api = client;
+    this.subtitles = new SubtitleStore(client.owner, db);
+    this.notes = new Notes(client, db, new NativeServices());
+    this.notes.onChange = () => { this.marksSignal++; };
+    this.db = db;
+    this.profile = profile;
+    this.announcement = profile.site.announcement?.trim() ?? '';
+    this.read = db.read<string>(client.owner, 'prefs', 'readAnnouncement') ?? '';
+    this.journal = journal;
+    this.history = journal.history();
+    this.library = db.read<string>(client.owner, 'prefs', 'library') ?? '';
+  }
+
+  updateProfile(profile: Profile): void {
+    this.profile = profile;
+    this.announcement = profile.site.announcement?.trim() ?? '';
+  }
+
+  markAnnouncement(): void {
+    this.read = this.announcement;
+    this.db.write(this.api.owner, 'prefs', 'readAnnouncement', this.read);
+  }
+
+  get libraryName(): string {
+    return this.libraries.find((v: Library) => v.library_id === this.library)?.name ?? '全部书库';
+  }
+
+  position(book: Book): number {
+    const pending = this.history.find((v: Resume) => v.book.item_id === book.item_id && v.pending &&
+      (!book.media_version_id || v.position.media_version_id === book.media_version_id));
+    return pending?.position.book_ms ?? book.card?.progress_ms ?? 0;
+  }
+
+  async start(): Promise<void> {
+    this.refreshHome();
+    this.notifications();
+    try {
+      this.libraries = await libraries(this.api);
+      if (this.library && !this.libraries.some((l: Library) => l.library_id === this.library)) this.setLibrary('');
+    } catch {
+      this.libraries = [];
+    }
+  }
+
+  setLibrary(id: string): void {
+    this.library = id;
+    this.db.write(this.api.owner, 'prefs', 'library', id);
+    this.recent = [];
+    this.picks = [];
+    this.home = undefined;
+    this.refreshHome();
+    this.discover();
+  }
+
+  async refreshHome(): Promise<void> {
+    const id = ++this.homeId;
+    this.history = this.journal.history();
+    this.busy = true;
+    this.error = '';
+    const url = 'me/library-home' + params({ 'library_id': this.library, 'recent_limit': '12' });
+    const recent = 'me/continue' + params({ 'library_id': this.library, 'limit': '30', 'preview': 'true' });
+    const card = this.api.get<Home>(url).then((home: Home) => {
+      if (id === this.homeId) this.home = home;
+    }).catch(async (e: Error) => {
+      if (id !== this.homeId) return;
+      if (e instanceof ApiError && [403, 401].includes(e.status)) this.home = undefined;
+      try {
+        const page = await this.api.get<Page<Book>>(catalog({ library: this.library, limit: 12, audio: true }));
+        if (id === this.homeId) this.home = { recently_added: page.items, continue_series: [],
+          counts: { readable_items: -1, in_progress_items: -1, completed_items: -1 } };
+      } catch {
+        if (id === this.homeId) this.error = explain(e);
+      }
+    });
+    const listening = this.api.get<Page<Entry>>(recent).then((page: Page<Entry>) => {
+      if (id === this.homeId) this.recent = page.items.map((entry: Entry) => entryBook(entry));
+    }).catch((e: Error) => {
+      if (id !== this.homeId) return;
+      if (e instanceof ApiError && [403, 401].includes(e.status)) this.recent = [];
+      this.error = explain(e);
+    });
+    await Promise.all([card, listening]);
+    if (id === this.homeId) this.busy = false;
+  }
+
+  async moreRecent(): Promise<void> {
+    const id = this.homeId;
+    const path = 'me/continue' + params({ 'library_id': this.library, 'limit': '60', 'preview': 'true' });
+    const entries = await allPages<Entry>(this.api, path);
+    if (id === this.homeId) this.recent = entries.map((e: Entry) => entryBook(e));
+  }
+
+  async notifications(): Promise<void> {
+    const id = ++this.noticeId;
+    try {
+      const url = 'me/notifications/summary' + (this.profile.site.site_messages ? '?include_messages=true' : '');
+      const inbox = await this.api.get<Inbox>(url);
+      if (id === this.noticeId) this.inbox = inbox;
+    } catch {
+      // The notification summary was added after the library endpoints.
+    }
+  }
+
+  async discover(): Promise<void> {
+    const id = ++this.discoverId;
+    this.loadingPicks = true;
+    this.discoverError = '';
+    try {
+      let result = await this.api.get<Page<Book>>(catalog({ library: this.library, audio: true,
+        limit: 30, progress: 'not_started' }));
+      if (id !== this.discoverId) return;
+      this.unheard = result.items.length > 0;
+      if (!result.items.length) {
+        result = await this.api.get<Page<Book>>(catalog({ library: this.library, audio: true, limit: 30 }));
+      }
+      if (id === this.discoverId) this.picks = discover(result.items, new Date().toDateString());
+    } catch (e) {
+      if (id === this.discoverId) this.discoverError = explain(e as Error);
+    } finally {
+      if (id === this.discoverId) this.loadingPicks = false;
+    }
+  }
+
+  async shelf(index: number): Promise<void> {
+    const id = ++this.shelfId;
+    this.shelfError = '';
+    this.loadingShelf = true;
+    try {
+      if (index === 0) await this.moreRecent();
+      if (index === 1) {
+        const books = await favorites(this.api);
+        if (id === this.shelfId) this.favoriteBooks = books;
+      }
+      if (index === 2) await this.lists();
+    } catch (e) {
+      if (id === this.shelfId) this.shelfError = explain(e as Error);
+    } finally {
+      if (id === this.shelfId) this.loadingShelf = false;
+    }
+  }
+
+  favorite(book: Book): boolean {
+    return isFavorite(book, this.favoritesMap);
+  }
+
+  async toggle(book: Book): Promise<boolean> {
+    const id = safeId(book.item_id);
+    const before = this.favorite(book);
+    if (this.favoriteBusy.has(id)) return before;
+    this.favoriteBusy.add(id);
+    this.favoritesMap.set(id, !before);
+    try {
+      await this.api.json<Object>(before ? 'DELETE' : 'PUT', 'me/shelf/' + id);
+      const keep = this.favoriteBooks.filter((it: Book) => it.item_id !== id);
+      this.favoriteBooks = before ? keep : [book].concat(keep);
+      return !before;
+    } catch (e) {
+      this.favoritesMap.set(id, before);
+      throw e as Error;
+    } finally {
+      this.favoriteBusy.delete(id);
+    }
+  }
+
+  async lists(): Promise<void> {
+    const id = ++this.listId;
+    const page = await this.api.get<Page<Collection>>(collectionPath());
+    if (id !== this.listId) return;
+    this.collections = page.items.filter((list: Collection) =>
+      !!list.name && list.collection_id !== '00000000-0000-0000-0000-000000000000');
+  }
+
+  async list(id: string): Promise<Collection> {
+    const page = await this.api.get<Page<Collection>>(collectionPath(id));
+    const list = page.items.find((v: Collection) => v.collection_id === id);
+    if (!list?.name || !Array.isArray(list.items)) throw new Error('没有找到这个书单');
+    return list;
+  }
+
+  async saveList(list: Collection, name: string, entries: Entry[]): Promise<void> {
+    const body = collectionBody(list, name, entries, !!this.profile.site.collection_tracks);
+    const saved = await this.api.json<Collection>('PUT', 'me/collections/' + safeId(list.collection_id), body, randomId());
+    if (!Number.isSafeInteger(saved.revision) || saved.revision < list.revision) throw new Error('书单修订号无效，请刷新后重试');
+    this.listId++;
+    const summary: Collection = { collection_id: list.collection_id, name: name.trim(), revision: saved.revision,
+      item_count: entries.length, track_count: entries.filter((entry: Entry) => !!(entry.track || entry.source_track_id)).length };
+    this.collections = [summary].concat(this.collections.filter((v: Collection) => v.collection_id !== list.collection_id));
+    this.lists().catch(() => {});
+  }
+
+  async append(list: Collection, entries: Entry[]): Promise<number> {
+    let current = list.revision === 0 ? list : await this.list(list.collection_id);
+    const wanted = missingEntries(current.items ?? [], entries);
+    let added = 0;
+    do {
+      if (added && added < wanted.length) current = await this.list(list.collection_id);
+      const chunk = wanted.slice(added, added + 384);
+      if (chunk.length === 0 && current.revision) break;
+      try {
+        await this.saveList(current, current.name ?? '', (current.items ?? []).concat(chunk));
+      } catch (e) {
+        if (added) throw new Error('已添加 ' + added + ' 项，请刷新后继续');
+        throw e as Error;
+      }
+      added += chunk.length;
+    } while (added < wanted.length);
+    return added;
+  }
+
+  async deleteList(list: Collection): Promise<void> {
+    await this.api.json<Object>('DELETE', 'me/collections/' + safeId(list.collection_id) +
+      '?expected_revision=' + list.revision + '&include_tracks=true');
+    this.listId++;
+    this.collections = this.collections.filter((v: Collection) => v.collection_id !== list.collection_id);
+  }
+
+  async hide(book: Book): Promise<void> {
+    if (!book.recent_revision) throw new Error('请刷新最近在听后重试');
+    await this.api.json<Object>('DELETE', 'me/recent/' + safeId(book.item_id) +
+      '?shelf=in_progress&revision=' + book.recent_revision);
+    this.recent = this.recent.filter((v: Book) => v.item_id !== book.item_id);
+  }
+
+  async marks(book: Book): Promise<Bookmark[]> {
+    try {
+      return await this.notes.refresh(book);
+    } catch (e) {
+      if (e instanceof ApiError && [401, 403, 404].includes(e.status)) throw e as Error;
+      const cached = this.notes.marks(book.item_id);
+      if (cached.length) return cached;
+      throw e as Error;
+    }
+  }
+}

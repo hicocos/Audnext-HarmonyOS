@@ -1,0 +1,101 @@
+import { Book } from '../core/Models';
+import { r } from '../model/Reader';
+import { alpha, Glass, glyph } from './Theme';
+import { Cover } from './Cover';
+import { bookPosition } from './Common';
+
+interface CenterArgs {
+  book?: Book;
+}
+
+@ComponentV2
+export struct Dock {
+  @Local span: number = 0;
+  @Local held: number = -1;
+
+  private open(play: boolean): void {
+    if (r.lead()) r.expand(play);
+    else r.select(1);
+  }
+
+  @Builder
+  tab(index: number, label: string, icon: Resource, solid: Resource) {
+    Column({ space: 3 }) {
+      glyph({ icon: r.tab === index ? solid : icon, color: r.tab === index ? r.p.primary : r.p.ink, size: r.p.glass ? 24 : 26 })
+      Text(label).fontSize(r.p.glass ? 12 : 13).fontWeight(r.tab === index ? FontWeight.Bold : FontWeight.Medium)
+        .maxLines(1).fontColor(r.tab === index ? r.p.primary : r.p.ink)
+    }.height('100%').layoutWeight(1).justifyContent(FlexAlign.Center)
+      .accessibilityText((r.tab === index ? '已选择，' : '') + label)
+      .accessibilityGroup(true).onClick(() => r.select(index, index === 3 ? r.shelf : 0))
+  }
+
+  @Builder
+  center($$: CenterArgs) {
+    Stack() {
+      Stack() {
+        if ($$.book) {
+          Cover({ book: $$.book, radius: 23, lettering: false }).width(44).height(44)
+          Circle().width(44).height(44).fill('#43000000')
+        }
+        glyph({ icon: r.audio.playing ? $r('app.media.ic_graphic_eq') : $r('app.media.ic_play_arrow'), color: '#FFFFFF', size: 24 })
+      }.width(44).height(44).borderRadius(23).backgroundColor(r.p.primary)
+        .shadow({ radius: 4, offsetY: 2, color: '#49223B31' })
+      if (r.audio.loading) {
+        LoadingProgress().width(51).height(51).color(r.p.primary)
+      } else {
+        Progress({ value: $$.book ? bookPosition($$.book) : 0, total: $$.book?.duration_ms || 1, type: ProgressType.Ring })
+          .width(51).height(51).style({ strokeWidth: 2, enableSmoothEffect: r.p.move })
+          .color(r.p.primary).backgroundColor(alpha(r.p.primary, 0.09))
+      }
+    }.layoutWeight(1).height('100%').accessibilityGroup(true)
+      .accessibilityText($$.book ? (r.audio.playing ? '展开播放器，' : '继续收听，') + $$.book.title : '去发现')
+      .gesture(GestureGroup(GestureMode.Exclusive,
+        PanGesture({ direction: PanDirection.Up, distance: 12 }).onActionEnd(() => this.open(false)),
+        LongPressGesture({ repeat: false, duration: 460 }).onAction(() => this.open(false)),
+        TapGesture().onAction(() => this.open(true))
+      ))
+  }
+
+  private dragIndex(x: number): number {
+    return Math.min(4, Math.max(0, Math.floor((x - 5) * 5 / this.span)));
+  }
+
+  build() {
+    Column() {
+      Stack({ alignContent: Alignment.Start }) {
+        Row().width(this.span * 0.196).height('100%')
+          .backgroundColor(r.p.clear ? alpha(r.p.primary, 0.16) : r.p.selected)
+          .linearGradient({ angle: 180, colors: [['#10072027', 0], ['#00FFFFFF', 0.36],
+            ['#00FFFFFF', 0.68], ['#120D3636', 1]] })
+          .borderRadius(38)
+          .translate({ x: this.span / 5 * (this.held >= 0 ? this.held : r.tab) })
+          .animation({ duration: r.p.move ? 245 : 0, curve: Curve.EaseOut })
+        Row() {
+          this.tab(0, '首页', $r('app.media.ic_home'), $r('app.media.ic_home_filled'))
+          this.tab(1, '发现', $r('app.media.ic_explore'), $r('app.media.ic_explore_filled'))
+          this.center({ book: r.lead() })
+          this.tab(3, '书架', $r('app.media.ic_library_books'), $r('app.media.ic_library_books_filled'))
+          this.tab(4, '我的', $r('app.media.ic_person'), $r('app.media.ic_person_filled'))
+        }.width('100%').height('100%').onAreaChange((_a: Area, b: Area) => { this.span = Number(b.width); })
+      }.width('100%').constraintSize({ maxWidth: r.p.glass ? 600 : 720 }).height(r.p.glass ? 65 : 68)
+        .padding(5).attributeModifier(new Glass(r.p, r.p.glass ? 38 : 0,
+          r.p.clear ? (r.p.dark ? '#A0162D2C' : '#70FFFFFF') : r.p.surface, 24))
+        .gesture(PanGesture({ direction: PanDirection.Horizontal, distance: 13 })
+          .onActionUpdate((event: GestureEvent) => {
+            if (event.fingerList.length) {
+              const i = this.dragIndex(event.fingerList[0].localX);
+              if (i !== 2) this.held = i;
+            }
+          })
+          .onActionEnd(() => {
+            if (this.held >= 0) r.select(this.held);
+            this.held = -1;
+          })
+          .onActionCancel(() => { this.held = -1; }))
+    }.width('100%').padding({ top: 8, bottom: r.bottom + (r.p.glass ? 11 : 0),
+      left: r.p.glass ? 13 : 0, right: r.p.glass ? 13 : 0 })
+      .linearGradient({ angle: 180, colors: [[alpha(r.p.paper, 0), 0],
+        [alpha(r.p.paper, 0.12), 0.52], [alpha(r.p.paper, 0.84), 0.92], [r.p.paper, 1]] })
+      .hitTestBehavior(HitTestMode.Transparent)
+  }
+}

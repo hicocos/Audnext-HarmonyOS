@@ -1,0 +1,8 @@
+{
+  "modelVersion": "5.1.0",
+  "name": "audnext",
+  "version": "0.0.1",
+  "description": "Audnext for HarmonyOS",
+  "license": "AGPL-3.0-only",
+  "dependencies": {}
+}

@@ -1,0 +1,208 @@
+import { Download, validCopy } from '../core/Downloads';
+import { Book, people } from '../core/Models';
+import { clock, percent } from '../core/Timeline';
+import { Books } from '../model/Books';
+import { r } from '../model/Reader';
+import { action, alpha, caption, Glass, glyph, logo, pill } from './Theme';
+import { Cover } from './Cover';
+import { active, bookPosition, BookRow, failure, hint, loading, progressLine, reach, section, strip } from './Common';
+
+interface BannerArgs {
+  book: Book;
+  resume: boolean;
+}
+
+interface CountArgs {
+  name: string;
+  value: number;
+  tap: () => void;
+}
+
+@ComponentV2
+export struct HomePage {
+  @Param @Require data: Books;
+  @Local pulling: boolean = false;
+
+  private candidates(): Book[] {
+    const list = !r.connected ? r.copies.filter((v: Download) => validCopy(v)).map((v: Download) => v.item) :
+      this.data.recent.slice();
+    const current = r.audio.book;
+    if (current && r.audio.message !== '已听完') {
+      return [current].concat(list.filter((b: Book) => b.item_id !== current.item_id));
+    }
+    return list;
+  }
+
+  private added(): Book[] {
+    const id = this.candidates()[0]?.item_id ?? this.data.home?.recently_added?.[0]?.item_id;
+    return this.data.home?.recently_added?.filter((v: Book) => v.item_id !== id) ?? [];
+  }
+
+  private line(book: Book): string {
+    const at = bookPosition(book);
+    const chapter = r.audio.book?.item_id === book.item_id ? r.audio.chapter : undefined;
+    if (chapter?.title && chapter.title !== book.title) {
+      return chapter.title + '  ·  ' + clock(at - chapter.start_ms);
+    }
+    return '听至 ' + clock(at) + (book.duration_ms ? '  ·  ' + percent(at, book.duration_ms) : '');
+  }
+
+  @Builder
+  heading() {
+    Row({ space: 8 }) {
+      if (r.width >= 340) {
+        logo({ p: r.p })
+      } else {
+        Image($r('app.media.brand')).width(35).height(35)
+      }
+      Blank()
+      Stack({ alignContent: Alignment.TopEnd }) {
+        Stack() {
+          action({ icon: $r('app.media.ic_notifications'), label: '消息中心', color: r.p.primary, tap: () => r.go('messages') })
+        }.width(47).height(47).attributeModifier(new Glass(r.p, 24))
+        if (this.data.inbox.unread > 0) {
+          Text(this.data.inbox.unread > 99 ? '99+' : String(this.data.inbox.unread))
+            .fontSize(11).fontColor('#FFFFFF').fontWeight(FontWeight.Bold).padding({ left: 5, right: 5 })
+            .height(17).borderRadius(10).backgroundColor('#BA352B').hitTestBehavior(HitTestMode.None)
+        } else if (this.data.announcement && this.data.announcement !== this.data.read) {
+          Circle().width(9).height(9).fill('#BA352B').margin({ top: 4, right: 5 }).hitTestBehavior(HitTestMode.None)
+        }
+      }
+      Row({ space: 4 }) {
+        glyph({ icon: $r('app.media.ic_search'), color: r.p.primary, size: 19 })
+        Text('找书').fontColor(r.p.primary).fontWeight(FontWeight.Medium).fontSize(14)
+      }.height(48).padding({ left: 13, right: 14 }).attributeModifier(new Glass(r.p, 25))
+        .accessibilityGroup(true).onClick(() => r.go('find'))
+    }.width('100%').height(64).padding({ left: 19, right: 12 })
+  }
+
+  private bannerSize(): number {
+    return Math.min(164, Math.floor((r.width - 72) * 0.39));
+  }
+
+  @Builder
+  banner($$: BannerArgs) {
+    Row({ space: 16 }) {
+      Cover({ book: $$.book, large: true, radius: 21 }).width(this.bannerSize()).height(this.bannerSize())
+        .onClick(() => r.go('detail', $$.book.item_id))
+      Column({ space: 7 }) {
+        Row({ space: 5 }) {
+          if ($$.resume) { glyph({ icon: $r('app.media.ic_graphic_eq'), color: r.p.primary, size: 17 }) }
+          Text($$.resume ? (active($$.book) ? '正在收听' : '上次听到') : '新书上架')
+            .fontColor(r.p.primary).fontSize(13).fontWeight(600).lineHeight(20)
+        }
+        Text($$.book.title).fontSize(21).lineHeight(28).fontWeight(FontWeight.Bold)
+          .fontColor(r.p.dark ? '#C5F5E8' : '#083E35').maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
+          .onClick(() => {
+            if ($$.book.item_id === r.audio.book?.item_id) r.expand(false);
+            else r.go('detail', $$.book.item_id);
+          })
+        Text($$.resume ? this.line($$.book) : people($$.book) || people($$.book, true))
+          .fontSize(13).fontColor(r.p.muted).lineHeight(21).maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
+        if ($$.resume && $$.book.duration_ms) { progressLine({ at: bookPosition($$.book), total: $$.book.duration_ms, p: r.p }) }
+        if ($$.resume) {
+          Row({ space: 4 }) {
+            pill({ text: active($$.book) ? '播放器' : r.width < 350 ? '续听' : '继续收听',
+              icon: active($$.book) ? $r('app.media.ic_headphones_filled') : $r('app.media.ic_play_arrow'), p: r.p,
+              tap: () => r.play($$.book) })
+            if (active($$.book) && r.width > 355) {
+              action({ icon: $r('app.media.ic_pause'), label: '暂停', color: r.p.primary, tap: () => { r.player?.pause(); } })
+            }
+          }
+        } else {
+          pill({ text: '查看详情', icon: $r('app.media.ic_chevron_right'), p: r.p, tap: () => r.go('detail', $$.book.item_id) })
+        }
+      }.layoutWeight(1).alignItems(HorizontalAlign.Start)
+    }.width('100%').padding(17).attributeModifier(new Glass(r.p, 26, r.p.glass ? '' : r.p.selected))
+  }
+
+  @Builder
+  shortcut(label: string, icon: Resource, tap: () => void) {
+    Column({ space: 7 }) {
+      Stack() {
+        glyph({ icon: icon, color: r.p.primary, size: 24 })
+      }.width(47).height(47).attributeModifier(new Glass(r.p, 24, r.p.glass ? '' : r.p.selected))
+      Text(label).fontSize(13).fontWeight(FontWeight.Medium).fontColor(r.p.ink).lineHeight(21)
+    }.layoutWeight(1).padding({ top: 5, bottom: 5 }).accessibilityGroup(true).onClick(tap)
+  }
+
+  @Builder
+  count($$: CountArgs) {
+    Column({ space: 2 }) {
+      Text(String($$.value)).fontSize(20).fontWeight(FontWeight.Bold).fontColor(r.p.ink)
+      caption({ text: $$.name, color: r.p.muted })
+    }.layoutWeight(1).accessibilityGroup(true).onClick($$.tap)
+  }
+
+  @Builder
+  content() {
+    Column() {
+      if (this.candidates().length) {
+        this.banner({ book: this.candidates()[0], resume: true })
+      } else if (this.data.busy && !this.data.home) {
+        loading({ label: '正在读取书库' })
+      } else if (this.data.home?.recently_added?.length) {
+        this.banner({ book: this.data.home!.recently_added[0], resume: false })
+      }
+      Row() {
+        this.shortcut('收藏', $r('app.media.ic_favorite'), () => r.select(3, 1))
+        this.shortcut('书单', $r('app.media.ic_queue_music'), () => r.select(3, 2))
+        this.shortcut('书签', $r('app.media.ic_bookmarks'), () => r.go('marks'))
+        this.shortcut('历史', $r('app.media.ic_history'), () => r.go('history'))
+      }.width('100%').padding({ top: 15, left: 9, right: 9, bottom: 4 })
+      if (r.copies.length && (!r.connected || this.data.error)) {
+        Row({ space: 9 }) {
+          glyph({ icon: $r('app.media.ic_offline_pin'), color: r.p.primary })
+          Text('查看本机已下载的音频').fontColor(r.p.primary).fontSize(15).layoutWeight(1)
+          glyph({ icon: $r('app.media.ic_chevron_right'), color: r.p.muted, size: 19 })
+        }.width('100%').padding(16).attributeModifier(new Glass(r.p, 19)).onClick(() => r.go('downloads'))
+      } else if (this.data.error) { failure({ message: this.data.error, retry: () => this.data.refreshHome() }) }
+      if (this.candidates().length > 1) {
+        Column() {
+          section({ title: '最近收听', label: '全部在听', more: () => r.select(3, 0) })
+          ForEach(this.candidates().slice(1, 4), (book: Book) => {
+            BookRow({ book: book })
+          }, (book: Book) => book.item_id)
+        }.margin({ top: 13 })
+      }
+      if (this.added().length) {
+        Column() {
+          section({ title: '最近入库', label: '更多书目', more: () => r.go('find') })
+          strip({ books: this.added() })
+        }.margin({ top: 12 })
+      }
+      if (this.data.home?.continue_series?.length) {
+        Column() {
+          section({ title: '系列下一卷' })
+          strip({ books: this.data.home!.continue_series })
+        }.margin({ top: 11 })
+      }
+      if (this.data.home?.counts && this.data.home!.counts.readable_items >= 0) {
+        Row() {
+          this.count({ name: '馆藏', value: this.data.home!.counts.readable_items, tap: () => r.go('find') })
+          this.count({ name: '在听', value: this.data.home!.counts.in_progress_items, tap: () => r.select(3, 0) })
+          this.count({ name: '已听完', value: this.data.home!.counts.completed_items, tap: () => r.go('find', 'completed') })
+        }.width('100%').padding({ top: 13, bottom: 13 }).borderRadius(21)
+          .backgroundColor(alpha(r.p.light, 0.75)).margin({ top: 18 })
+      }
+      if (!this.data.busy && !this.data.error && !this.candidates().length && !this.data.home?.recently_added?.length) {
+        hint({ title: '还没有可收听的书', message: '可以在「发现」中查看有权访问的书库。', icon: $r('app.media.ic_library_books') })
+      }
+    }.width('100%').padding({ left: 19, right: 19, top: 6, bottom: reach() })
+  }
+
+  build() {
+    Column() {
+      this.heading()
+      Refresh({ refreshing: this.pulling }) {
+        Scroll() {
+          this.content()
+        }.width('100%').height('100%').align(Alignment.Top).scrollBar(BarState.Off)
+      }.layoutWeight(1).onRefreshing(() => {
+        this.pulling = true;
+        this.data.notifications();
+        this.data.refreshHome().finally(() => { this.pulling = false; });
+      })
+    }.width('100%').height('100%')
+  }
+}

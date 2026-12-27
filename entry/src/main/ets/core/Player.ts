@@ -1,0 +1,787 @@
+import { Downloads, OfflineCopy } from './Downloads';
+import { Book, Chapter, MediaResource, Playback, Session, Site } from './Models';
+import { ApiError, explain, NetworkError, safeId } from './Site';
+import { canPrefetch, Format, introTarget, MediaWindow, mediaWindow, PlaybackApi, SkipSettings, skipTarget } from './Playback';
+import { Services } from './Store';
+import { Recorder, SyncEngine } from './Sync';
+import { BookClock, clamp } from './Timeline';
+
+export interface OutputEvents {
+  time(offset: number): void;
+  completed(): void;
+  buffering(active: boolean): void;
+  interrupt(kind: string): void;
+  error(reason: Error): void;
+}
+
+export interface AudioOutput {
+  formats(): Format[];
+  load(source: MediaResource, version: string, offset: number, speed: number, events: OutputEvents): Promise<void>;
+  play(): Promise<void>;
+  pause(): Promise<void>;
+  seek(offset: number): Promise<void>;
+  speed(rate: number): void;
+  buffered(): boolean;
+  release(): Promise<void>;
+  now(): number;
+}
+
+export interface NowPlaying {
+  book?: Book;
+  chapter?: Chapter;
+  index: number;
+  total: number;
+  position: number;
+  duration: number;
+  speed: number;
+  playing: boolean;
+  loading: boolean;
+  message: string;
+  error: string;
+  timerAt: number;
+  timerEnd: number;
+  repeatA: number;
+  repeatB: number;
+  repeatPass: number;
+  repeatCount: number;
+  mode: string;
+  localOnly: boolean;
+}
+
+export function emptyPlayer(): NowPlaying {
+  return {
+    index: -1, total: 0, position: 0, duration: 0, speed: 1, playing: false, loading: false,
+    message: '', error: '', timerAt: 0, timerEnd: 0, repeatA: -1, repeatB: -1, repeatPass: 0, repeatCount: 0, mode: '', localOnly: false
+  };
+}
+
+export interface QueueItem {
+  itemId: string;
+  source?: 'offline' | 'online';
+  at?: number;
+  track?: string;
+  version?: string;
+}
+
+interface Active {
+  session: Session;
+  copy?: OfflineCopy;
+  book: Book;
+  clock: BookClock;
+  recorder: Recorder;
+  window?: MediaWindow;
+  skip?: SkipSettings;
+  forceTrack?: string;
+  limit?: number;
+}
+
+interface Queued {
+  at: number;
+  target: string;
+  promise: Promise<Playback | undefined>;
+}
+
+/** One coordinator per signed-in identity. Pages subscribe, they never own or recreate the output. */
+export class Player {
+  private api: PlaybackApi;
+  private sync: SyncEngine;
+  private output: AudioOutput;
+  private system: Services;
+  private site: Site;
+  private now: NowPlaying = emptyPlayer();
+  private active?: Active;
+  private waiting?: Queued;
+  private generation = 0;
+  private outputId = 0;
+  private wants = false;
+  private focusResume = false;
+  private interrupted = false;
+  private buffering = false;
+  private seeking = false;
+  private ready = false;
+  private nextFlush = 0;
+  private renewing = false;
+  private renewAt = 0;
+  private reconnects = 0;
+  private sequence: Promise<void> = Promise.resolve();
+  private queue: QueueItem[] = [];
+  private queueIndex = -1;
+  private desired?: QueueItem;
+  preference = 'auto';
+  automatic = true;
+  preferLocal = true;
+  downloads?: Downloads;
+  backSeconds = 15;
+  forwardSeconds = 15;
+  onChange?: (value: NowPlaying) => void;
+  onMessage?: (message: string) => void;
+  onFinished?: (book: Book) => void;
+
+  constructor(api: PlaybackApi, sync: SyncEngine, output: AudioOutput, system: Services, site: Site) {
+    this.api = api;
+    this.sync = sync;
+    this.output = output;
+    this.system = system;
+    this.site = site;
+  }
+
+  updateSite(site: Site): void {
+    this.site = site;
+  }
+
+  get clock(): BookClock | undefined { return this.active?.clock; }
+  get snapshot(): NowPlaying { return { ...this.now }; }
+  get skip(): SkipSettings | undefined { return this.active?.skip; }
+  get lineup(): QueueItem[] { return this.queue.slice(); }
+
+  private emit(): void {
+    this.onChange?.(this.snapshot);
+  }
+
+  private position(at: number): void {
+    const time = this.active?.clock;
+    if (!time) return;
+    this.now.position = clamp(Math.floor(at), 0, time.data.duration_ms);
+    this.now.index = time.index(this.now.position);
+    this.now.chapter = time.chapter(this.now.position);
+    this.now.total = time.sections.length;
+    this.now.duration = time.data.duration_ms;
+  }
+
+  private command(id: number, task: () => Promise<void>): Promise<void> {
+    this.sequence = this.sequence.then(async () => {
+      if (id !== this.generation) return;
+      try {
+        await task();
+      } catch (e) {
+        if (id === this.generation) this.fail(e as Error);
+      }
+    });
+    return this.sequence;
+  }
+
+  private flush(): void {
+    this.nextFlush = this.output.now() + 25000;
+    this.sync.flush().catch((e: Error) => this.onMessage?.(explain(e)));
+  }
+
+  private record(action: () => void): void {
+    try {
+      action();
+    } catch {
+      this.onMessage?.('收听进度没有写入，请检查本机存储空间');
+    }
+  }
+
+  private fail(error: Error): void {
+    this.wants = false;
+    this.finishInterval('pause');
+    this.ready = false;
+    this.now.playing = false;
+    this.now.loading = false;
+    this.now.message = '';
+    this.now.error = explain(error);
+    this.outputId++;
+    this.output.release().catch(() => {});
+    this.emit();
+    this.flush();
+  }
+
+  private finishInterval(action: string): void {
+    if (this.now.playing || action === 'stop') {
+      this.record(() => this.active?.recorder.cut(this.now.position, this.output.now(), action));
+    }
+  }
+
+  private async detach(): Promise<void> {
+    this.finishInterval('stop');
+    const old = this.active;
+    this.active = undefined;
+    this.waiting = undefined;
+    this.outputId++;
+    this.buffering = false;
+    this.ready = false;
+    this.seeking = false;
+    this.now.playing = false;
+    await this.output.release();
+    if (old) {
+      if (!old.copy) await this.api.close(old.session);
+      this.flush();
+    }
+  }
+
+  stop(): Promise<void> {
+    const id = ++this.generation;
+    this.wants = false;
+    this.focusResume = false;
+    this.desired = undefined;
+    this.queue = [];
+    this.queueIndex = -1;
+    return this.command(id, async () => {
+      const speed = this.now.speed;
+      await this.detach();
+      this.now = emptyPlayer();
+      this.now.speed = speed;
+      this.emit();
+    });
+  }
+
+  open(itemId: string, at?: number, start: boolean = true, source?: 'offline' | 'online'): Promise<void> {
+    this.queue = [];
+    this.queueIndex = -1;
+    return this.openEntry({ itemId, at, source }, start);
+  }
+
+  playQueue(items: QueueItem[], index: number = 0): Promise<void> {
+    if (!items[index]) return Promise.resolve();
+    this.queue = items.slice();
+    this.queueIndex = index;
+    return this.openEntry(items[index], true);
+  }
+
+  private openEntry(entry: QueueItem, start: boolean): Promise<void> {
+    const id = ++this.generation;
+    this.wants = start;
+    this.focusResume = false;
+    this.desired = entry;
+    this.now.loading = true;
+    this.now.error = '';
+    this.now.message = '正在恢复进度';
+    this.emit();
+    return this.command(id, async () => {
+      await this.detach();
+      if (id !== this.generation) return;
+      const speed = this.now.speed;
+      const timer = this.now.timerAt;
+      this.now = emptyPlayer();
+      this.now.speed = speed;
+      this.now.timerAt = timer;
+      this.now.loading = true;
+      this.now.message = '正在恢复进度';
+      this.emit();
+      const archive = this.downloads;
+      const saved = archive?.find(entry.itemId);
+      const explicit = entry.source === 'offline';
+      const local = archive && saved?.status === 'ready' && (!entry.version || saved.version === entry.version);
+      if (explicit && !local) throw new Error('此书暂无匹配的离线副本');
+      if (local && entry.source !== 'online' && (explicit || this.preferLocal || archive.network() === 'offline')) {
+        try {
+          await this.openCopy(archive, entry, id);
+          return;
+        } catch (e) {
+          if (explicit || archive.network() === 'offline' || this.active || id !== this.generation) throw e;
+          this.onMessage?.('本机副本暂不可用，尝试在线播放');
+        }
+      }
+      let book: Book;
+      try {
+        book = await this.api.client.get<Book>('items/' + safeId(entry.itemId));
+      } catch (e) {
+        if (local && e instanceof NetworkError && entry.source !== 'online' && id === this.generation) {
+          await this.openCopy(archive, entry, id);
+          return;
+        }
+        throw e;
+      }
+      if (id !== this.generation) return;
+      if (book.item_id !== entry.itemId) throw new Error('书目信息与本次请求不匹配');
+      this.now.book = book;
+      this.emit();
+      const track = entry.track ? book.timeline?.tracks.find(t => t.track_id === entry.track) : undefined;
+      if (entry.track && (!track || entry.version !== book.media_version_id)) throw new Error('单集版本已变化，请重新选择');
+      const previous = this.sync.journal.recent(entry.itemId);
+      let at = track?.offset_ms ?? entry.at;
+      if (at === undefined && previous?.pending && previous.position.media_version_id === book.media_version_id) {
+        at = previous.position.book_ms;
+      }
+      const target = await this.api.create(book, this.site, this.output.formats(), this.preference, at);
+      if (id !== this.generation) {
+        await this.api.close(target.session);
+        return;
+      }
+      const clock = new BookClock(target.timeline);
+      const active: Active = {
+        session: target.session, book, clock,
+        recorder: new Recorder(this.sync.journal, book, clock, target.session),
+        limit: track ? track.offset_ms + track.duration_ms : undefined
+      };
+      this.active = active;
+      this.renewAt = 0;
+      this.reconnects = 0;
+      this.position(target.position.book_ms);
+      this.loadSkip(active);
+      if (this.now.position === this.now.duration) {
+        await this.change(active, 0, id);
+      } else {
+        await this.install(active, target, id);
+      }
+    });
+  }
+
+  private async openCopy(archive: Downloads, entry: QueueItem, id: number): Promise<void> {
+    this.now.message = '正在核对离线许可';
+    this.emit();
+    const copy = await archive.open(entry.itemId, this.site);
+    if (id !== this.generation) return;
+    const book = copy.archive.book;
+    const clock = new BookClock(copy.archive.manifest.timeline);
+    const track = entry.track ? clock.data.tracks.find(t => t.track_id === entry.track) : undefined;
+    if (entry.track && (!track || entry.version !== book.media_version_id)) throw new Error('单集版本已变化，请重新选择');
+    const active: Active = {
+      book, clock, copy, session: copy.session,
+      recorder: new Recorder(this.sync.journal, book, clock, copy.session),
+      limit: track ? track.offset_ms + track.duration_ms : undefined
+    };
+    this.active = active;
+    this.reconnects = 0;
+    this.now.book = book;
+    this.now.mode = 'offline';
+    this.now.localOnly = copy.localOnly;
+    const target = track?.offset_ms ?? entry.at ?? copy.resume;
+    const at = target >= clock.data.duration_ms ? 0 : Math.max(0, Math.floor(target));
+    this.position(at);
+    if (copy.session.start_position.book_ms !== at) this.record(() => active.recorder.seek(at, this.output.now()));
+    if (copy.localOnly) this.onMessage?.('本次进度仅保留在本机，联网后请重新打开专辑');
+    if (archive.network() !== 'offline') this.loadSkip(active);
+    await this.localWindow(active, at, id);
+  }
+
+  private async localWindow(active: Active, at: number, id: number): Promise<void> {
+    this.now.message = '正在校验本机音频';
+    this.emit();
+    const window = await this.downloads!.window(active.copy!, at);
+    if (id !== this.generation || this.active !== active) return;
+    active.window = window;
+    await this.bind(active, window, id);
+  }
+
+  private async loadSkip(active: Active): Promise<void> {
+    try {
+      const skip = await this.api.client.get<SkipSettings>('items/' + safeId(active.book.item_id) + '/skip-settings');
+      if (active === this.active && skip.item_id === active.book.item_id && !active.skip &&
+        skip.intro_seconds >= 0 && skip.intro_seconds <= 180 && skip.outro_seconds >= 0 && skip.outro_seconds <= 180) {
+        active.skip = skip;
+      }
+    } catch {
+      // Older sites don't have per-album skip settings.
+    }
+  }
+
+  updateSkip(settings: SkipSettings): void {
+    if (this.active?.book.item_id === settings.item_id) this.active.skip = settings;
+  }
+
+  private async install(active: Active, target: Playback, id: number): Promise<void> {
+    const current = (): boolean => id === this.generation && active === this.active;
+    this.now.loading = true;
+    this.now.message = '正在缓冲';
+    this.emit();
+    const value = await this.api.ready(target, current, (status: string) => {
+      if (current()) {
+        this.now.message = status;
+        this.emit();
+      }
+    });
+    if (!current()) return;
+    if (Date.parse(value.session.active_until) > Date.parse(active.session.active_until)) {
+      active.session = value.session;
+    }
+    const window = mediaWindow(value, value.position);
+    active.window = window;
+    this.waiting = undefined;
+    this.position(value.position.book_ms);
+    this.now.mode = value.mode;
+    await this.bind(active, window, id);
+  }
+
+  private async bind(active: Active, window: MediaWindow, id: number): Promise<void> {
+    const current = (): boolean => id === this.generation && active === this.active;
+    this.ready = false;
+    this.buffering = false;
+    const out = ++this.outputId;
+    const valid = (): boolean => current() && out === this.outputId;
+    const events: OutputEvents = {
+      time: (ms: number) => { if (valid()) this.tick(active, window, ms); },
+      completed: () => { if (valid()) this.completed(active, window); },
+      buffering: (busy: boolean) => { if (valid()) this.buffer(busy); },
+      interrupt: (kind: string) => { if (valid()) this.interrupt(kind); },
+      error: (reason: Error) => { if (valid()) this.recover(reason); }
+    };
+    try {
+      await this.output.load(window.source, active.session.media_version_id, window.offset, this.now.speed, events);
+    } catch (e) {
+      if (!current()) return;
+      if (this.mayTranscode(active, e as Error)) {
+        const point = active.clock.point(this.now.position);
+        active.forceTrack = point.track_id;
+        const fallback = await this.api.select(active.session, point, undefined, true);
+        await this.install(active, fallback, id);
+        return;
+      }
+      throw e;
+    }
+    if (!valid()) return;
+    this.ready = true;
+    this.now.message = '';
+    this.now.loading = false;
+    this.now.error = '';
+    if (this.wants) await this.resumeReady(active);
+    else this.emit();
+  }
+
+  private mayTranscode(active: Active, error: Error): boolean {
+    return !active.copy && error instanceof DecodeError && active.session.track_selection === true && this.preference === 'auto' &&
+      active.window?.source.kind !== 'manifests' && active.forceTrack !== active.clock.track(this.now.position).track_id;
+  }
+
+  private recover(error: Error): void {
+    const active = this.active;
+    if (!active || !this.ready) return;
+    const fallback = this.mayTranscode(active, error);
+    if (!this.wants || (!fallback && !(error instanceof NetworkError)) || this.reconnects >= 3) {
+      this.fail(error);
+      return;
+    }
+    ++this.outputId;
+    const id = this.generation;
+    this.ready = false;
+    this.finishInterval('pause');
+    this.now.playing = false;
+    this.now.loading = true;
+    this.now.message = fallback ? '正在切换到转码播放' : '连接中断，正在重试';
+    this.emit();
+    this.command(id, async () => {
+      if (fallback) active.forceTrack = active.clock.track(this.now.position).track_id;
+      else await this.system.wait(800 * ++this.reconnects);
+      if (id === this.generation) await this.change(active, this.now.position, id);
+    });
+  }
+
+  private async resumeReady(active: Active): Promise<void> {
+    if (this.now.playing || !this.wants || !this.ready) return;
+    if (active.copy && !this.downloads?.usable(active.book.item_id, active.session.media_version_id)) {
+      throw new Error('离线许可已失效，请到下载中心重新验证');
+    }
+    await this.output.play();
+    if (active !== this.active || !this.wants) {
+      await this.output.pause();
+      return;
+    }
+    this.now.playing = true;
+    this.now.error = '';
+    this.now.loading = this.buffering;
+    if (!this.buffering) this.record(() => active.recorder.start(this.now.position, this.output.now()));
+    this.emit();
+  }
+
+  private buffer(busy: boolean): void {
+    if (!this.ready || this.seeking || this.buffering === busy) return;
+    this.buffering = busy;
+    if (this.now.playing) {
+      if (busy) this.finishInterval('pause');
+      else this.record(() => this.active?.recorder.start(this.now.position, this.output.now()));
+      this.now.loading = busy;
+      this.now.message = busy ? '正在缓冲' : '';
+      this.emit();
+    }
+  }
+
+  private interrupt(kind: string): void {
+    if (kind === 'resume') {
+      if (this.focusResume && this.interrupted) this.play();
+      this.focusResume = false;
+      this.interrupted = false;
+      return;
+    }
+    const resume = kind === 'pause' && this.wants;
+    this.pause();
+    this.focusResume = resume;
+    this.interrupted = true;
+  }
+
+  play(): Promise<void> {
+    this.focusResume = false;
+    this.interrupted = false;
+    if (this.now.error || (!this.ready && !this.now.loading)) {
+      if (!this.desired) return Promise.resolve();
+      const retry = { ...this.desired };
+      if (this.active && !retry.track && this.now.position < this.now.duration) retry.at = this.now.position;
+      return this.openEntry(retry, true);
+    }
+    this.wants = true;
+    if (this.now.loading && !this.ready) return this.sequence;
+    const id = this.generation;
+    return this.command(id, async () => {
+      const active = this.active;
+      if (!active || this.now.playing) return;
+      if (!active.copy && Date.parse(active.session.active_until) <= Date.now() + 15000) {
+        try {
+          active.session = await this.api.renew(active.session);
+        } catch (e) {
+          if (e instanceof ApiError && [404, 409, 410].includes(e.status)) {
+            if (this.desired) this.openEntry(this.desired, true);
+            return;
+          }
+          throw e;
+        }
+      }
+      await this.resumeReady(active);
+    });
+  }
+
+  pause(): Promise<void> {
+    this.wants = false;
+    this.focusResume = false;
+    const id = this.generation;
+    return this.command(id, async () => {
+      if (this.ready && this.now.playing) await this.output.pause();
+      this.finishInterval('pause');
+      this.now.playing = false;
+      this.now.loading = false;
+      this.now.message = '';
+      this.emit();
+      this.flush();
+    });
+  }
+
+  toggle(): Promise<void> {
+    return this.wants ? this.pause() : this.play();
+  }
+
+  setSpeed(rate: number): void {
+    if (!Number.isFinite(rate) || rate < 0.5 || rate > 3) return;
+    if (this.ready) {
+      if (this.now.playing) this.record(() => this.active?.recorder.cut(this.now.position, this.output.now()));
+      this.output.speed(rate);
+    }
+    this.now.speed = rate;
+    this.emit();
+  }
+
+  sleep(minutes: number, chapters: number = 0): void {
+    this.now.timerAt = minutes > 0 ? Date.now() + minutes * 60000 : 0;
+    this.now.timerEnd = chapters > 0 ? this.clock?.endAfter(this.now.position, chapters) ?? 0 : 0;
+    this.emit();
+  }
+
+  repeat(a: number = -1, b: number = -1, count: number = 0): void {
+    if (a === -1) b = -1;
+    if (!Number.isFinite(a) || !Number.isFinite(b) || !Number.isInteger(count) || count < 0 ||
+      a < -1 || a >= this.now.duration || (b >= 0 && (b - a < 500 || b > this.now.duration))) {
+      throw new Error('请把终点设置在起点至少半秒之后');
+    }
+    this.now.repeatA = a;
+    this.now.repeatB = b;
+    this.now.repeatCount = b < 0 ? 0 : count;
+    this.now.repeatPass = b < 0 ? 0 : 1;
+    this.emit();
+  }
+
+  private loopAgain(): boolean {
+    if (this.now.repeatCount > 0 && this.now.repeatPass >= this.now.repeatCount) {
+      this.repeat();
+      return false;
+    }
+    this.now.repeatPass++;
+    return true;
+  }
+
+  jump(forward: boolean): Promise<void> {
+    return this.seek(this.now.position + 1000 * (forward ? this.forwardSeconds : -this.backSeconds));
+  }
+
+  chapter(next: boolean): Promise<void> {
+    if (!this.clock) return Promise.resolve();
+    const at = next ? this.clock.next(this.now.position) : this.clock.previous(this.now.position);
+    if (at === undefined || (next && this.active?.limit && at >= this.active.limit)) {
+      if (next && this.queue[this.queueIndex + 1]) return this.playQueue(this.queue, this.queueIndex + 1);
+      this.onMessage?.('已是最后一章');
+      return Promise.resolve();
+    }
+    if (!next && this.active?.limit && this.queueIndex > 0 && at < this.clock.track(this.now.position).offset_ms) {
+      return this.playQueue(this.queue, this.queueIndex - 1);
+    }
+    return this.seek(at);
+  }
+
+  seek(request: number): Promise<void> {
+    const active = this.active;
+    if (!active || !this.ready || this.seeking || !Number.isFinite(request)) return Promise.resolve();
+    const at = clamp(Math.floor(request), 0, this.now.duration - 1);
+    if (this.now.repeatB >= 0 && (at < this.now.repeatA || at >= this.now.repeatB)) this.repeat();
+    if (active.limit && (at >= active.limit || at < active.clock.track(active.limit - 1).offset_ms)) {
+      active.limit = undefined;
+      this.queue = [];
+      this.queueIndex = -1;
+    }
+    const id = this.generation;
+    this.seeking = true;
+    return this.command(id, async () => {
+      try {
+        const window = active.window;
+        if (this.now.playing) this.record(() => active.recorder.cut(this.now.position, this.output.now()));
+        if (window && !this.waiting && at >= window.start && at < window.end && window.source.kind !== 'manifests') {
+          await this.output.seek(at - window.start);
+          this.record(() => active.recorder.seek(at, this.output.now()));
+          this.position(at);
+          this.emit();
+        } else {
+          await this.change(active, at, id);
+        }
+      } finally {
+        this.seeking = false;
+      }
+    });
+  }
+
+  private async change(active: Active, at: number, id: number, natural: boolean = false): Promise<void> {
+    this.outputId++;
+    this.finishInterval('pause');
+    this.now.playing = false;
+    this.ready = false;
+    this.now.loading = true;
+    this.now.message = '正在缓冲';
+    this.emit();
+    await this.output.release();
+    if (id !== this.generation) return;
+    if (active.copy) {
+      if (!natural || this.now.position !== at) this.record(() => active.recorder.seek(at, this.output.now()));
+      this.position(at);
+      await this.localWindow(active, at, id);
+      return;
+    }
+    const point = active.clock.point(at);
+    if (active.forceTrack !== point.track_id) active.forceTrack = undefined;
+    const queued = this.waiting;
+    this.waiting = undefined;
+    let result = queued ? await queued.promise : undefined;
+    if (id !== this.generation) return;
+    if (result && (!natural || queued?.at !== at || queued.target !== active.window?.targetId)) result = undefined;
+    if (!result) result = await this.api.select(active.session, point, undefined, !!active.forceTrack);
+    if (id !== this.generation) return;
+    if (!natural || this.now.position !== at) this.record(() => active.recorder.seek(at, this.output.now()));
+    this.position(at);
+    await this.install(active, result, id);
+  }
+
+  private prefetch(active: Active, window: MediaWindow): void {
+    if (active.copy || this.waiting || !this.wants || this.seeking || this.buffering || (active.limit && active.limit <= window.end) ||
+      !canPrefetch(active.session, window, this.now.position, this.now.speed, this.now.duration, this.output.buffered())) return;
+    const at = window.end;
+    const point = active.clock.point(at);
+    const current = (): boolean => this.active === active && active.window === window;
+    const promise = this.api.select(active.session, point, window.targetId, active.forceTrack === point.track_id)
+      .then(result => this.api.ready(result, current, () => {}))
+      .then(result => {
+        mediaWindow(result, point, true);
+        return current() ? result : undefined;
+      })
+      .catch(() => undefined); // PLAYBACK_TARGET_CHANGED, or an interrupted speculative request.
+    this.waiting = { at, target: window.targetId, promise };
+  }
+
+  private tick(active: Active, window: MediaWindow, offset: number): void {
+    if (!this.ready || !this.now.playing || this.seeking || this.buffering || !Number.isFinite(offset)) return;
+    const at = clamp(window.start + Math.floor(offset), window.start, window.end);
+    if (at < this.now.position - 1000) return;
+    const prior = this.now.index;
+    this.position(at);
+    if (offset > window.offset + 5000) this.reconnects = 0;
+    this.record(() => active.recorder.tick(at, this.output.now()));
+    if (this.now.timerEnd > 0 && at >= this.now.timerEnd) {
+      this.sleep(0);
+      this.pause();
+    } else if (this.now.repeatB > 0 && at >= this.now.repeatB && this.loopAgain()) {
+      this.seek(this.now.repeatA);
+    } else if (active.limit && at >= active.limit) {
+      this.completed(active, window);
+    } else if (active.skip && this.now.repeatA < 0 && at < window.end) {
+      const next = prior !== this.now.index ? introTarget(active.clock, at, active.skip) :
+        skipTarget(active.clock, at, active.skip);
+      if (next !== undefined && next > at && next < this.now.duration) this.seek(next);
+    }
+    this.prefetch(active, window);
+    this.emit();
+  }
+
+  private completed(active: Active, window: MediaWindow): void {
+    if (!this.ready || this.seeking || active.window !== window) return;
+    this.ready = false;
+    this.outputId++;
+    const end = Math.min(active.limit ?? window.end, window.end);
+    this.position(end);
+    this.finishInterval('pause');
+    this.now.playing = false;
+    const id = this.generation;
+    const stopHere = this.now.timerEnd > 0 && end >= this.now.timerEnd;
+    if (stopHere) {
+      this.wants = false;
+      this.sleep(0);
+    }
+    if (!stopHere && this.now.repeatB > 0 && end >= this.now.repeatB && this.loopAgain()) {
+      this.command(id, () => this.change(active, this.now.repeatA, id));
+    } else if (end < (active.limit ?? this.now.duration)) {
+      const at = active.skip && !stopHere ? introTarget(active.clock, end, active.skip) : end;
+      this.command(id, () => this.change(active, at, id, true));
+    } else {
+      if (!active.limit) this.onFinished?.(active.book);
+      const next = this.queue[this.queueIndex + 1];
+      if (next && this.wants && this.automatic) {
+        this.openEntry(this.queue[++this.queueIndex], true);
+        return;
+      }
+      this.wants = false;
+      this.now.loading = false;
+      this.now.message = '已听完';
+      this.command(id, async () => {
+        await this.detach();
+        this.emit();
+      });
+    }
+    this.emit();
+    this.flush();
+  }
+
+  // Called by the ability's clock while the UI is hidden as well as while it is visible.
+  pulse(): void {
+    if (this.now.timerAt > 0 && Date.now() >= this.now.timerAt) {
+      this.sleep(0);
+      this.pause();
+      return;
+    }
+    const active = this.active;
+    if (!active) return;
+    if (this.output.now() >= this.nextFlush) this.flush();
+    if (active.copy) {
+      if (this.ready && !this.downloads?.usable(active.book.item_id, active.session.media_version_id)) {
+        this.fail(new Error('离线许可已失效，请到下载中心重新验证'));
+      } else if (!this.now.localOnly && Date.parse(active.session.sync_deadline_at) <= Date.now()) {
+        this.now.localOnly = true;
+        this.onMessage?.('进度同步期限已过，接下来的记录仅保存在本机');
+        this.emit();
+      }
+      return;
+    }
+    if (this.now.playing && !this.renewing && Date.now() >= this.renewAt &&
+      Date.parse(active.session.active_until) - Date.now() <= 45000) {
+      this.renewing = true;
+      this.api.renew(active.session).then(result => {
+        if (this.active === active) active.session = result;
+      }).catch((e: Error) => {
+        if (this.active !== active) return;
+        this.renewAt = Date.now() + 10000;
+        if (!(e instanceof NetworkError) || Date.parse(active.session.active_until) <= Date.now()) this.fail(e);
+      }).finally(() => { this.renewing = false; });
+    }
+  }
+
+  settled(): Promise<void> {
+    return this.sequence;
+  }
+}
+
+export class DecodeError extends Error {
+  constructor() {
+    super('无法解码这段音频，请重试或在设置中选择转码');
+  }
+}

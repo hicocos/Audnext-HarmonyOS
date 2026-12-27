@@ -1,0 +1,757 @@
+import { Download, Downloads, validCopy } from '../core/Downloads';
+import { canDownload } from '../core/Library';
+import { AudioFiles, networkType } from '../platform/Storage';
+import { checkRelease } from '../core/Release';
+import { common, ConfigurationConstant } from '@kit.AbilityKit';
+import { deviceInfo } from '@kit.BasicServicesKit';
+import { display, window } from '@kit.ArkUI';
+import { scanBarcode, scanCore } from '@kit.ScanKit';
+import { Book, Profile, Site, ownerKey, Point, Bookmark } from '../core/Models';
+import { ApiError, CaptchaProof, Client, explain, originOf, PublicSite, safeId } from '../core/Site';
+import { Player, NowPlaying, emptyPlayer, QueueItem } from '../core/Player';
+import { PlaybackApi } from '../core/Playback';
+import { Journal, SyncEngine } from '../core/Sync';
+import { Store } from '../core/Store';
+import { Database, NativeServices } from '../platform/Database';
+import { HarmonyTransport, SystemVault, randomId, digest } from '../platform/Network';
+import { Artworks } from '../platform/Artwork';
+import { HarmonyOutput, rates } from '../platform/HarmonyOutput';
+import { SystemControls } from '../platform/SystemControls';
+import { Loopback } from '../platform/Loopback';
+import { Palette, Preferences } from '../ui/Theme';
+import { Books } from './Books';
+
+export class Route {
+  name: string;
+  arg: string;
+  label: string;
+  key: number;
+  returnToPlayer: boolean = false;
+
+  constructor(name: string, arg: string, label: string, key: number) {
+    this.name = name;
+    this.arg = arg;
+    this.label = label;
+    this.key = key;
+  }
+}
+
+const DEVICE = '@device';
+
+@ObservedV2
+export class Reader {
+  @Trace profile?: Profile;
+  @Trace profiles: Profile[] = [];
+  @Trace prefs: Preferences = new Preferences();
+  @Trace p: Palette = new Palette();
+  @Trace pp: Palette = new Palette();
+  @Trace books?: Books;
+  @Trace audio: NowPlaying = emptyPlayer();
+  @Trace copies: Download[] = [];
+  @Trace grants: Map<string, string> = new Map();
+  @Trace connected: boolean = true;
+  @Trace waiting: string = "";
+  downloads?: Downloads;
+  private checkAt: number = 0;
+  private checkingFile = false;
+  @Trace art?: Artworks;
+  @Trace routes: Route[] = [];
+  @Trace tab: number = 0;
+  @Trace shelf: number = 0;
+  @Trace expanded: boolean = false;
+  @Trace panel: string = '';
+  @Trace toast: string = '';
+  @Trace loginError: string = '';
+  @Trace loginOrigin: string = '';
+  @Trace loginName: string = '';
+  @Trace width: number = 390;
+  @Trace height: number = 784;
+  @Trace top: number = 0;
+  @Trace bottom: number = 0;
+  @Trace busy: boolean = false;
+  @Trace syncSignal: number = 0;
+  @Trace foregroundId: number = 0;
+  @Trace syncBusy: boolean = false;
+  @Trace pending: number = 0;
+  @Trace seconds: number = 0;
+  @Trace checking: boolean = false;
+  @Trace updateStatus: string = '';
+  @Trace release: string = '';
+  @Trace editingBook?: Book;
+  @Trace selectedTrack: string = '';
+  @Trace editingMark?: Bookmark;
+  @Trace editingAt?: Point;
+  @Trace loginKey: number = 0;
+  loginBack?: () => boolean;
+  context?: common.UIAbilityContext;
+  db?: Store;
+  client?: Client;
+  player?: Player;
+  sync?: SyncEngine;
+  journal?: Journal;
+  private platform = new NativeServices();
+  private loop = new Loopback();
+  private network = new HarmonyTransport();
+  private vault = new SystemVault();
+  private controls?: SystemControls;
+  private output?: HarmonyOutput;
+  private timer: number = -1;
+  private notice: number = -1;
+  private routeId = 0;
+  private systemDark: boolean = false;
+  private mainWindow?: window.Window;
+  @Trace closing: boolean = false;
+  private identityRead = 0;
+  private foreground: boolean = true;
+  private lastAttempt = 0;
+
+  async boot(context: common.UIAbilityContext, win: window.Window): Promise<void> {
+    this.context = context;
+    this.mainWindow = win;
+    this.systemDark = context.config.colorMode === ConfigurationConstant.ColorMode.COLOR_MODE_DARK;
+    await win.setWindowLayoutFullScreen(true).catch(() => {});
+    this.insets();
+    win.on('avoidAreaChange', () => this.insets());
+    win.on('windowSizeChange', () => this.insets());
+    try {
+      this.db = await Database.open(context);
+      this.readPrefs();
+      this.readProfiles();
+      const active = this.db.read<string>(DEVICE, 'settings', 'active');
+      const profile = this.profiles.find((v: Profile) => ownerKey(v) === active);
+      if (profile) {
+        const api = await this.publicSite(profile.origin).restore(profile);
+        if (api) this.attach(api, profile);
+        else this.preselect(profile);
+      }
+    } catch (e) {
+      this.loginError = this.db ? explain(e as Error) : '无法打开本机数据库，请检查存储空间并重新启动';
+    }
+    this.appearance();
+    clearInterval(this.timer);
+    this.timer = setInterval(() => this.pulse(), 1000);
+    if (this.prefs.updates) this.check();
+  }
+
+  async check(): Promise<void> {
+    if (this.checking) return;
+    this.checking = true;
+    try {
+      this.release = await checkRelease(this.network);
+      this.updateStatus = this.release ? '可更新至 ' + this.release : '已是最新';
+    } catch {
+      this.updateStatus = '检查失败，请稍后重试';
+    } finally {
+      this.checking = false;
+    }
+  }
+
+  private insets(): void {
+    const win = this.mainWindow;
+    if (!win) return;
+    const density = display.getDefaultDisplaySync().densityPixels;
+    const system = win.getWindowAvoidArea(window.AvoidAreaType.TYPE_SYSTEM);
+    const nav = win.getWindowAvoidArea(window.AvoidAreaType.TYPE_NAVIGATION_INDICATOR);
+    this.top = system.topRect.height / density;
+    this.bottom = Math.max(system.bottomRect.height, nav.bottomRect.height) / density;
+  }
+
+  updateMode(dark: boolean): void {
+    this.systemDark = dark;
+    this.appearance();
+  }
+
+  private appearance(): void {
+    this.p = new Palette(this.prefs, this.systemDark);
+    this.pp = new Palette(this.prefs, this.systemDark, true);
+    this.bars();
+  }
+
+  private bars(): void {
+    const p = this.expanded ? this.pp : this.p;
+    const artwork = !this.expanded && this.routes[this.routes.length - 1]?.name === 'detail';
+    this.mainWindow?.setWindowSystemBarProperties({
+      statusBarColor: '#00000000', navigationBarColor: '#00000000',
+      statusBarContentColor: p.dark || artwork ? '#FFFFFF' : '#152925',
+      navigationBarContentColor: p.dark ? '#FFFFFF' : '#152925'
+    }).catch(() => {});
+  }
+
+  private readPrefs(): void {
+    this.prefs = this.db?.read<Preferences>(DEVICE, 'settings', 'appearance') ?? new Preferences();
+    if (!rates().includes(this.prefs.speed)) this.prefs.speed = 1;
+    this.scale();
+    this.appearance();
+  }
+
+  get adjustable(): boolean {
+    return deviceInfo.sdkApiVersion >= 13;
+  }
+
+  private scale(): void {
+    if (this.adjustable && this.prefs.font >= 80 && this.prefs.font <= 150) {
+      try {
+        this.context?.getApplicationContext().setFontSizeScale(this.prefs.font / 100);
+      } catch {
+        this.message('当前设备无法调整界面字号');
+      }
+    }
+  }
+
+  awake(enabled: boolean): void {
+    this.mainWindow?.setWindowKeepScreenOn(enabled).catch(() => {
+      if (enabled) this.message('未能保持屏幕常亮');
+    });
+  }
+
+  settings(change: (p: Preferences) => void): void {
+    const prefs = JSON.parse(JSON.stringify(this.prefs)) as Preferences;
+    change(prefs);
+    this.db?.write(DEVICE, 'settings', 'appearance', prefs);
+    const resize = prefs.font !== this.prefs.font;
+    this.prefs = prefs;
+    if (resize) this.scale();
+    this.appearance();
+    this.applyPlayback();
+  }
+
+  private applyPlayback(): void {
+    if (this.player) {
+      this.player.backSeconds = this.prefs.back;
+      this.player.forwardSeconds = this.prefs.forward;
+      this.player.preference = this.prefs.playback;
+      this.player.automatic = this.prefs.automatic;
+      this.player.preferLocal = this.prefs.preferLocal;
+      if (this.downloads) this.downloads.wifiOnly = this.prefs.wifiOnly;
+      this.output?.sound(this.prefs.volume, this.prefs.systemEffects);
+      if (this.player.snapshot.speed !== this.prefs.speed) this.player.setSpeed(this.prefs.speed);
+    }
+  }
+
+  message(text: string): void {
+    clearTimeout(this.notice);
+    this.toast = text;
+    this.notice = setTimeout(() => { this.toast = ''; }, 2700);
+  }
+
+  async run(task: () => Promise<void>): Promise<void> {
+    const client = this.client;
+    try {
+      await task();
+    } catch (e) {
+      if (this.client === client) this.message(explain(e as Error));
+    }
+  }
+
+  publicSite(origin: string): PublicSite {
+    return new PublicSite(origin, this.network, this.vault);
+  }
+
+  async scan(): Promise<string> {
+    if (!this.context || !canIUse('SystemCapability.Multimedia.Scan.ScanBarcode')) {
+      throw new Error('当前设备不支持扫码，请手动填写站点地址');
+    }
+    const result = await scanBarcode.startScanForResult(this.context,
+      { scanTypes: [scanCore.ScanType.QR_CODE], enableMultiMode: false });
+    return originOf(result.originalValue, true);
+  }
+
+  private readProfiles(): void {
+    this.profiles = (this.db?.list<Profile>(DEVICE, 'profiles') ?? [])
+      .sort((a: Profile, b: Profile) => b.updated - a.updated);
+  }
+
+  private remember(profile: Profile): void {
+    const id = ownerKey(profile);
+    const key = this.deviceKey(profile.origin, profile.account.username);
+    this.db?.transaction(() => {
+      this.db!.write(DEVICE, 'profiles', id, profile);
+      this.db!.write(DEVICE, 'devices', key, profile.deviceId);
+      this.db!.write(DEVICE, 'settings', 'active', id);
+    });
+    this.readProfiles();
+  }
+
+  private deviceKey(origin: string, name: string): string {
+    return digest(origin + '\n' + name.trim().toLowerCase());
+  }
+
+  async login(site: Site, origin: string, name: string, password: string, code?: string,
+    proof?: CaptchaProof, replace: boolean = false): Promise<void> {
+    if (!this.db) throw new Error('本机存储尚未就绪');
+    if (this.busy || this.closing || this.client) throw new Error('正在切换账号，请稍后重试');
+    const saved = this.db.read<string>(DEVICE, 'devices', this.deviceKey(origin, name));
+    const api = await this.publicSite(origin).login(name, password, replace ? undefined : saved, code, proof);
+    try {
+      const profile = await api.profile(site);
+      if (this.busy || this.closing || this.client) throw new Error('账号已切换，请重新登录');
+      this.attach(api, profile);
+    } catch (e) {
+      await api.disconnect(true).catch(() => {});
+      throw e as Error;
+    }
+  }
+
+  private attach(client: Client, profile: Profile): void {
+    if (!this.db) throw new Error('无法加载本站账号');
+    this.remember(profile);
+    this.profile = profile;
+    this.client = client;
+    this.loginOrigin = '';
+    this.loginName = '';
+    this.loginError = '';
+    this.resetNavigation();
+    this.art = new Artworks(client);
+    const journal = new Journal(client.owner, this.db, this.platform);
+    const sync = new SyncEngine(client, journal, profile.account.limits?.sync_batch ?? 1);
+    const commands = new PlaybackApi(client, journal, this.db, this.platform);
+    const files = new AudioFiles(this.context!.filesDir);
+    this.output = new HarmonyOutput(client, this.loop, files);
+    const player = new Player(commands, sync, this.output, this.platform, profile.site);
+    const downloads = new Downloads(client, this.db, this.platform, files, commands, sync);
+    this.downloads = downloads;
+    this.connected = networkType() !== 'offline';
+    downloads.network = () => networkType();
+    sync.online = () => this.connected;
+    downloads.onChange = () => {
+      if (this.downloads !== downloads) return;
+      this.copies = downloads.list();
+      if (!this.showDownloads && this.shelf === 3) this.shelf = 0;
+    };
+    downloads.onMessage = (text: string) => {
+      if (this.downloads === downloads) this.message(text);
+    };
+    player.downloads = downloads;
+    this.copies = downloads.list();
+    this.player = player;
+    this.sync = sync;
+    this.journal = journal;
+    const books = new Books(client, profile, this.db, journal);
+    this.books = books;
+    books.notes.flush().catch(() => {});
+    const controls = new SystemControls(this.context!, player, this.art);
+    this.controls = controls;
+    player.onChange = (state: NowPlaying) => {
+      if (client !== this.client) return;
+      this.audio = state;
+      controls.update(state);
+    };
+    player.onMessage = (text: string) => {
+      if (client === this.client) this.message(text);
+    };
+    player.onFinished = (book: Book) => {
+      if (client === this.client) this.run(() => this.complete(book, true));
+    };
+    this.applyPlayback();
+    this.waiting = downloads.waiting();
+    this.checkAt = 0;
+    downloads.restore();
+    this.pending = journal.pending();
+    sync.onChange = () => {
+      if (client !== this.client) return;
+      this.syncBusy = sync.busy();
+      this.pending = journal.pending();
+      if (!this.syncBusy) {
+        this.syncSignal++;
+        books.history = journal.history();
+      }
+    };
+    client.onExpired = () => {
+      if (client === this.client && !this.closing) {
+        this.run(async () => {
+          await this.leave(false);
+          this.preselect(profile);
+          this.loginError = '登录已失效，请重新登录';
+        });
+      }
+    };
+    this.run(async () => {
+      await commands.recover();
+      if (client !== this.client) return;
+      await sync.flush();
+    });
+    this.run(() => books.start());
+    this.refreshIdentity().catch(() => {});
+  }
+
+  preselect(profile: Profile): void {
+    this.loginOrigin = profile.origin;
+    this.loginName = profile.account.username;
+    this.loginKey++;
+  }
+
+  async switchTo(profile: Profile): Promise<void> {
+    if (this.busy || this.closing || this.client?.owner === ownerKey(profile)) return;
+    this.busy = true;
+    try {
+      const site = this.publicSite(profile.origin);
+      const api = await site.restore(profile);
+      if (this.client) await this.leave(false);
+      if (api) this.attach(api, profile);
+      else this.preselect(profile);
+    } finally {
+      this.busy = false;
+    }
+  }
+
+  async remove(profile: Profile): Promise<void> {
+    if (this.busy || this.closing) return;
+    this.busy = true;
+    try {
+      const key = ownerKey(profile);
+      if (this.client?.owner === key) await this.leave(true);
+      await this.vault.remove(key);
+      this.db?.remove(DEVICE, 'profiles', key);
+      this.readProfiles();
+      if (this.panel === 'removeProfile') this.panel = '';
+      this.message('已移除本机账号记录');
+    } catch (e) {
+      this.message(explain(e as Error));
+    } finally {
+      this.busy = false;
+    }
+  }
+
+  async refreshIdentity(site?: Site): Promise<void> {
+    const client = this.client;
+    if (!client || this.closing) return;
+    const id = ++this.identityRead;
+    const current = site ?? await client.site();
+    if (this.client !== client || this.closing || this.identityRead !== id) return;
+    this.player?.updateSite(current);
+    if (current.web_download === false || current.maintenance) this.grants.clear();
+    if (current.web_playback === false && this.audio.book && this.audio.mode !== 'offline') {
+      await this.player?.stop();
+      if (client === this.client) this.message('站点已关闭在线播放');
+    }
+    const profile = await client.profile(current);
+    if (this.client !== client || this.closing || this.identityRead !== id) return;
+    this.profile = profile;
+    this.books?.updateProfile(profile);
+    this.remember(profile);
+  }
+
+  private resetNavigation(): void {
+    this.routes = [];
+    this.tab = 0;
+    this.shelf = 0;
+    this.expanded = false;
+    this.panel = '';
+    this.editingBook = undefined;
+    this.selectedTrack = '';
+    this.editingMark = undefined;
+    this.editingAt = undefined;
+    this.toast = '';
+    this.bars();
+  }
+
+  async leave(logout: boolean): Promise<void> {
+    if (this.closing) return;
+    this.closing = true;
+    this.identityRead++;
+    try {
+      const client = this.client;
+      if (client) client.onExpired = undefined;
+      const paused = this.downloads?.stop();
+      await this.player?.stop();
+      await this.controls?.close();
+      await paused;
+      this.downloads = undefined;
+      this.copies = [];
+      this.grants.clear();
+      this.checkingFile = false;
+      if (logout) await this.sync?.flush().catch(() => {});
+      this.sync?.stop();
+      this.player = undefined;
+      this.output = undefined;
+      this.controls = undefined;
+      this.sync = undefined;
+      this.journal = undefined;
+      this.art?.close();
+      this.art = undefined;
+      this.books?.notes.stop();
+      this.books = undefined;
+      this.client = undefined;
+      this.profile = undefined;
+      this.audio = emptyPlayer();
+      this.loginOrigin = '';
+      this.loginName = '';
+      this.loginError = '';
+      this.pending = 0;
+      this.syncBusy = false;
+      this.db?.remove(DEVICE, 'settings', 'active');
+      this.resetNavigation();
+      try {
+        await client?.disconnect(logout);
+      } catch (e) {
+        this.loginError = explain(e as Error);
+      }
+    } finally {
+      this.closing = false;
+    }
+  }
+
+  get visible(): boolean {
+    return this.foreground && !this.closing;
+  }
+
+  background(): void {
+    this.foreground = false;
+    this.sync?.flush().catch(() => {});
+  }
+
+  resume(): void {
+    if (this.foreground) return;
+    this.foreground = true;
+    this.foregroundId++;
+    this.checkAt = 0;
+    this.pulse();
+    const books = this.books;
+    const client = this.client;
+    if (client && books) {
+      this.run(async () => {
+        await this.refreshIdentity();
+        if (client !== this.client || !this.profile) return;
+        await books.refreshHome();
+        await books.notifications();
+      });
+    }
+  }
+
+  async shutdown(): Promise<void> {
+    clearInterval(this.timer);
+    clearTimeout(this.notice);
+    this.closing = true;
+    const paused = this.downloads?.stop();
+    await this.player?.stop();
+    await paused;
+    await this.controls?.close();
+    await this.sync?.flush().catch(() => {});
+    this.sync?.stop();
+    this.books?.notes.stop();
+    this.loop.destroy();
+    this.art?.close();
+    await this.client?.disconnect(false);
+    this.mainWindow = undefined;
+    this.closing = false;
+  }
+
+  private pulse(): void {
+    if (this.closing) return;
+    const downloads = this.downloads;
+    if (downloads && (this.foreground || this.audio.playing) && this.copies.length > 0) {
+      const next = networkType() !== 'offline';
+      const prior = this.connected;
+      this.connected = next;
+      if (next && !prior) {
+        this.checkAt = 0;
+        this.lastAttempt = 0;
+        this.sync?.flush().catch(() => {});
+        this.books?.refreshHome();
+        this.books?.notes.flush().catch(() => {});
+      }
+      this.waiting = downloads.waiting();
+      if (this.copies.some((v: Download) => v.status === 'queued')) downloads.run();
+      const book = this.audio.book;
+      if (next && book && this.audio.mode === 'offline' && !this.checkingFile && Date.now() >= this.checkAt) {
+        this.checkAt = Date.now() + 600000;
+        this.checkingFile = true;
+        downloads.review(book.item_id).catch(() => {}).finally(() => { this.checkingFile = false; });
+      }
+    } else if (this.foreground && this.client && Date.now() > this.lastAttempt + 30000) {
+      this.connected = networkType() !== 'offline';
+    }
+    this.player?.pulse();
+    if (this.audio.timerAt > 0) this.seconds = Math.max(0, Math.ceil((this.audio.timerAt - Date.now()) / 1000));
+    if (this.foreground && Date.now() > this.lastAttempt + 30000 && !this.audio.playing && this.sync) {
+      this.lastAttempt = Date.now();
+      this.books?.notes.flush().catch(() => {});
+      this.sync.flush().catch(() => {});
+    }
+  }
+
+  go(name: string, arg: string = '', label: string = ''): void {
+    const route = new Route(name, arg, label, ++this.routeId);
+    route.returnToPlayer = this.expanded;
+    this.panel = '';
+    this.expanded = false;
+    this.routes.push(route);
+    this.bars();
+  }
+
+  select(index: number, shelf: number = 0): void {
+    if (index === 2) {
+      this.expand(true);
+      return;
+    }
+    this.routes = [];
+    this.tab = index;
+    this.shelf = shelf;
+    this.panel = '';
+    this.expanded = false;
+    this.bars();
+  }
+
+  back(): boolean {
+    if (this.busy || this.closing) return true;
+    if (this.panel) this.panel = '';
+    else if (this.expanded) this.expanded = false;
+    else if (this.routes.length) {
+      const route = this.routes.pop();
+      if (route?.returnToPlayer && this.audio.book) this.expanded = true;
+    }
+    else if (!this.profile && this.loginBack?.()) return true;
+    else if (this.profile && this.tab !== 0) this.tab = 0;
+    else return false;
+    this.bars();
+    return true;
+  }
+
+  lead(): Book | undefined {
+    const data = this.books;
+    if (!this.connected && this.copies.length) return this.audio.book ?? this.copies.find((v: Download) => validCopy(v))?.item;
+    return this.audio.book ?? data?.recent[0] ?? data?.home?.recently_added[0] ?? data?.history[0]?.book;
+  }
+
+  expand(start: boolean): void {
+    const lead = this.lead();
+    if (!lead) {
+      this.go('find');
+      return;
+    }
+    this.panel = '';
+    this.expanded = true;
+    this.bars();
+    if (!this.audio.book) this.player?.open(lead.item_id, undefined, start);
+    else if (start && !this.audio.playing && !this.audio.loading) this.player?.play();
+  }
+
+  play(book: Book, at?: number): void {
+    this.panel = '';
+    this.expanded = true;
+    this.bars();
+    if (this.audio.book?.item_id === book.item_id && !this.audio.error && this.audio.message !== '已听完') {
+      if (at !== undefined) this.player?.seek(at);
+      this.player?.play();
+    } else this.player?.open(book.item_id, at);
+  }
+
+  playQueue(items: QueueItem[], index: number): void {
+    if (!items.length) return;
+    this.panel = '';
+    this.expanded = true;
+    this.bars();
+    this.player?.playQueue(items, index);
+  }
+
+  get mayDownload(): boolean {
+    return !!this.profile && this.profile.site.web_download !== false && !this.profile.site.maintenance && this.grants.size > 0;
+  }
+
+  get showDownloads(): boolean {
+    return this.mayDownload || this.copies.length > 0;
+  }
+
+  grant(book: Book): void {
+    if (!this.profile) return;
+    if (canDownload(this.profile.site, book)) {
+      this.grants.set(book.item_id, (book.library_id ?? '') + '/' + book.media_version_id);
+    } else {
+      this.grants.delete(book.item_id);
+      if (book.library_id && book.permissions?.download === false) {
+        this.grants.forEach((v: string, k: string) => {
+          if (v.startsWith(book.library_id + '/')) this.grants.delete(k);
+        });
+      }
+    }
+  }
+
+  allowed(book: Book): boolean {
+    return !!this.profile && canDownload(this.profile.site, book) &&
+      this.grants.get(book.item_id) === (book.library_id ?? '') + '/' + book.media_version_id;
+  }
+
+  local(item: string): Download | undefined {
+    return this.copies.find((v: Download) => v.item.item_id === item);
+  }
+
+  playableCopy(book: Book): boolean {
+    const row = this.local(book.item_id);
+    return !!row && validCopy(row) && row.version === book.media_version_id;
+  }
+
+  download(book: Book): void {
+    if (this.local(book.item_id)) {
+      this.go('downloads');
+    } else if (this.allowed(book)) {
+      this.bookPanel(book, 'download');
+    }
+  }
+
+  listenLocal(item: string): void {
+    this.panel = '';
+    this.expanded = true;
+    this.bars();
+    this.player?.open(item, undefined, true, 'offline');
+  }
+
+  bookPanel(book: Book, panel: string = 'book', track: string = ''): void {
+    this.editingBook = book;
+    this.selectedTrack = track;
+    this.panel = panel;
+  }
+
+  favorite(book: Book): void {
+    const books = this.books;
+    if (books) this.run(async () => {
+      const added = await books.toggle(book);
+      if (this.books === books) this.message(added ? '已收藏专辑' : '已取消收藏');
+    });
+  }
+
+  mark(book: Book, point: Point, edit?: Bookmark): void {
+    this.editingBook = book;
+    this.editingAt = point;
+    this.editingMark = edit;
+    this.panel = 'mark';
+  }
+
+  async saveMark(note: string, remove: boolean = false): Promise<void> {
+    const book = this.editingBook;
+    const books = this.books;
+    if (!book || !books || !this.editingAt) return;
+    const key = books.notes.edit(book, this.editingAt, remove ? null : note, this.editingMark);
+    this.panel = '';
+    this.message(remove ? '已删除书签' : '书签已保存');
+    try {
+      await books.notes.flush();
+      if (this.books === books && books.notes.get(key)?.issue) this.message('书签未同步，请在书签汇总中处理');
+    } catch {
+      if (this.books === books) this.message('已保存到本机，联网后继续同步');
+    }
+  }
+
+  async complete(book: Book, finished: boolean): Promise<void> {
+    const api = this.client;
+    if (!api) return;
+    const path = 'items/' + safeId(book.item_id) + '/completion';
+    const state = await api.get<Completion>(path);
+    if (state.completed !== finished) {
+      const body: CompleteBody = { expected_revision: state.revision, completed: finished };
+      await api.json<Completion>('PUT', path, JSON.stringify(body), randomId());
+    }
+    if (this.client === api) await this.books?.refreshHome();
+  }
+}
+
+interface CompleteBody {
+  completed: boolean;
+  expected_revision: number;
+}
+
+interface Completion {
+  completed: boolean;
+  revision: number;
+}
+
+export const r: Reader = new Reader();

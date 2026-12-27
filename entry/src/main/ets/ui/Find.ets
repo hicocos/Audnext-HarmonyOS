@@ -1,0 +1,302 @@
+import { Book, Entity } from '../core/Models';
+import { CatalogWindow, Query, readPage } from '../core/Library';
+import { explain } from '../core/Site';
+import { Books } from '../model/Books';
+import { r, Route } from '../model/Reader';
+import { Glass, action, caption, glyph } from './Theme';
+import { backTitle, BookRow, failure, hint, loading, reach, section, Segments, tiles } from './Common';
+import { libraryChoice } from './Discover';
+import { option, ReaderSheet } from './Drawer';
+
+interface SortItemArgs {
+  name: string;
+  key: string;
+}
+
+const labels: string[] = ['全部', '未开始', '在听', '已听完'];
+const progress: string[] = ['', 'not_started', 'in_progress', 'completed'];
+const scopes: string[] = ['书目', '作者', '演播者'];
+const fields: string[] = ['', 'authors', 'narrators'];
+
+@ComponentV2
+export struct FindPage {
+  @Param @Require data: Books;
+  @Param @Require route: Route;
+  @Local scope: number = 0;
+  @Local query: string = '';
+  @Local sort: string = 'title';
+  @Local filter: number = 0;
+  @Local busy: boolean = false;
+  @Local error: string = '';
+  @Local books: Book[] = [];
+  @Local people: Entity[] = [];
+  @Local page: number = 1;
+  @Local total: number = 0;
+  @Local next: string = '';
+  @Local trail: string[] = [];
+  @Local focused: boolean = false;
+  @Local words: string[] = [];
+  @Local revision: number = 0;
+  private request: number = 0;
+  private delayed: number = -1;
+  private numbered: boolean = true;
+  private scroller: Scroller = new Scroller();
+
+  aboutToAppear(): void {
+    const arg = this.route.arg;
+    this.filter = Math.max(0, progress.indexOf(arg));
+    this.scope = this.entity() ? 0 : Math.max(0, fields.indexOf(arg));
+    this.sort = r.db?.read<string>(r.client!.owner, 'prefs', 'order') === 'recent' && r.profile?.site.recent_item_sort ?
+      'recent' : 'title';
+    this.history();
+    this.load([]);
+  }
+
+  aboutToDisappear(): void {
+    ++this.request;
+    clearTimeout(this.delayed);
+  }
+
+  private entity(): boolean {
+    return this.route.name === 'entity';
+  }
+
+  @Monitor('data.library')
+  changed(): void {
+    this.history();
+    this.load([]);
+  }
+
+  private history(): void {
+    this.words = r.db?.read<string[]>(r.client!.owner, 'search', this.data.library) ?? [];
+  }
+
+  private remember(clear: boolean = false): void {
+    const text = this.query.trim();
+    if (!text && !clear) return;
+    this.words = clear ? [] : [text].concat(this.words.filter((w: string) => w !== text)).slice(0, 12);
+    r.db?.write(r.client!.owner, 'search', this.data.library, this.words);
+  }
+
+  private search(text: string, immediate: boolean = false): void {
+    this.query = text;
+    clearTimeout(this.delayed);
+    ++this.request;
+    this.books = [];
+    this.people = [];
+    this.busy = true;
+    if (immediate) this.load([]);
+    else this.delayed = setTimeout(() => this.load([]), 330);
+  }
+
+  private async load(trail: string[]): Promise<void> {
+    clearTimeout(this.delayed);
+    const request = ++this.request;
+    const api = r.client;
+    if (!api) return;
+    this.busy = true;
+    this.error = '';
+    const category = this.entity() ? this.route.arg.split('/')[0] : fields[this.scope];
+    const query: Query = {
+      library: this.data.library, text: this.query, sort: this.sort, category,
+      entity: this.entity() ? this.route.arg.split('/')[1] : undefined,
+      progress: progress[this.filter], numbered: this.numbered
+    };
+    try {
+      if (!this.scope) {
+        const result = await readPage<Book>(api, query, trail, (b: Book): string => b.item_id);
+        if (request !== this.request) return;
+        this.books = result.items;
+        this.people = [];
+        this.apply(result.trail, result.page, result.total, result.next, result.numbered);
+      } else {
+        const result = await readPage<Entity>(api, query, trail, (e: Entity): string => e.entity_id);
+        if (request !== this.request) return;
+        this.people = result.items;
+        this.books = [];
+        this.apply(result.trail, result.page, result.total, result.next, result.numbered);
+      }
+    } catch (e) {
+      if (request === this.request) {
+        this.error = explain(e as Error);
+        this.books = [];
+        this.people = [];
+      }
+    } finally {
+      if (request === this.request) this.busy = false;
+    }
+  }
+
+  private apply(trail: string[], page: number, total: number | undefined, next: string | undefined, numbered: boolean): void {
+    this.trail = trail;
+    this.page = page;
+    this.total = total ?? 0;
+    this.next = next ?? '';
+    this.numbered = numbered;
+    this.revision++;
+    this.scroller.scrollTo({ xOffset: 0, yOffset: 0 });
+  }
+
+  @Builder
+  searchBox() {
+    Row({ space: 8 }) {
+      glyph({ icon: $r('app.media.ic_search'), color: r.p.muted, size: 21 })
+      TextInput({ text: this.query, placeholder: this.scope ? '搜索' + scopes[this.scope] : '搜索书名、作者或演播者' })
+        .fontSize(15).fontColor(r.p.ink).placeholderFont({ size: 15 }).placeholderColor(r.p.muted)
+        .caretColor(r.p.primary).backgroundColor(Color.Transparent).layoutWeight(1).padding(0).maxLength(120)
+        .enterKeyType(EnterKeyType.Search).height(46)
+        .onFocus(() => { this.focused = true; })
+        .onBlur(() => { setTimeout(() => { this.focused = false; }, 150); })
+        .onChange((text: string) => this.search(text))
+        .onSubmit(() => { this.remember(); this.search(this.query, true); })
+      if (this.query) {
+        action({ icon: $r('app.media.ic_close'), label: '清空搜索词', color: r.p.muted, tap: () => this.search('', true), size: 19 })
+      }
+    }.width('100%').constraintSize({ minHeight: 50 }).padding({ left: 14, right: 4 })
+      .attributeModifier(new Glass(r.p, 27, r.p.clear ? (r.p.dark ? '#78334441' : '#70FFFFFF') : r.p.surface))
+    if (this.focused && !this.query && this.words.length) {
+      section({ title: '最近搜索', label: '清空', more: () => this.remember(true) })
+      Scroll() {
+        Row({ space: 6 }) {
+          ForEach(this.words, (w: string) => {
+            Button(w).fontSize(14).backgroundColor(r.p.selected).fontColor(r.p.primary).onClick(() => {
+              this.getUIContext().getFocusController().clearFocus();
+              this.search(w, true);
+              this.remember();
+            })
+          })
+        }
+      }.width('100%').align(Alignment.Start).scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Off)
+    }
+  }
+
+  @Builder
+  sortItem($$: SortItemArgs) {
+    Row({ space: 3 }) {
+      if (this.sort === $$.key && r.width > 350 && !this.query) {
+        glyph({ icon: $r('app.media.ic_sort'), color: r.p.primary, size: 16 })
+      }
+      Text($$.name).fontColor(this.sort === $$.key ? r.p.primary : r.p.ink)
+        .fontWeight(this.sort === $$.key ? FontWeight.Bold : FontWeight.Medium).fontSize(14)
+    }.height(34).padding({ left: this.query ? 5 : 10, right: this.query ? 5 : 10 }).borderRadius(20)
+      .backgroundColor(this.sort === $$.key ? r.p.selected : '#00000000').onClick(() => {
+        this.sort = $$.key;
+        if ($$.key !== 'relevance') r.db?.write(r.client!.owner, 'prefs', 'order', $$.key);
+        this.load([]);
+      })
+  }
+
+  @Builder
+  tools() {
+    Row() {
+      Scroll() {
+        Row({ space: 2 }) {
+          if (this.query.trim()) { this.sortItem({ name: '相关度', key: 'relevance' }) }
+          this.sortItem({ name: '书名', key: 'title' })
+          if (r.profile?.site.recent_item_sort) { this.sortItem({ name: '最近入库', key: 'recent' }) }
+        }
+      }.layoutWeight(1).scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Off).align(Alignment.Start)
+      Row({ space: 4 }) {
+        glyph({ icon: $r('app.media.ic_tune'), color: this.filter ? r.p.primary : r.p.muted, size: 18 })
+        Text(this.filter ? labels[this.filter] : '筛选').fontSize(14).fontColor(this.filter ? r.p.primary : r.p.muted)
+      }.height(44).padding({ left: 6, right: 4 }).onClick(() => { r.panel = 'filters'; })
+      action({ icon: r.prefs.grid ? $r('app.media.ic_view_list') : $r('app.media.ic_grid_view'),
+        label: r.prefs.grid ? '列表视图' : '网格视图', color: r.p.muted, tap: () => r.settings(p => { p.grid = !p.grid; }) })
+    }.width('100%').height(51).padding({ left: 19, right: 6 })
+  }
+
+  @Builder
+  person(entity: Entity) {
+    Row({ space: 13 }) {
+      Stack() {
+        Text(entity.name.slice(0, 1)).fontSize(17).fontColor(r.p.primary).fontWeight(FontWeight.Bold)
+      }.width(43).height(43).backgroundColor(r.p.selected).borderRadius(24)
+      Text(entity.name).layoutWeight(1).fontSize(16).fontColor(r.p.ink)
+      caption({ text: entity.item_count + ' 本', color: r.p.muted })
+      glyph({ icon: $r('app.media.ic_chevron_right'), color: r.p.muted, size: 18 })
+    }.width('100%').constraintSize({ minHeight: 63 }).onClick(() => {
+      this.remember();
+      r.go('entity', fields[this.scope] + '/' + entity.entity_id, entity.name);
+    })
+  }
+
+  @Builder
+  results() {
+    Scroll(this.scroller) {
+      Column() {
+        if (this.error) { failure({ message: this.error, retry: () => this.load(this.trail) }) }
+        else if (this.busy && !this.books.length && !this.people.length) { loading({}) }
+        else if (!this.books.length && !this.people.length) {
+          hint({ title: '没有找到匹配的' + scopes[this.scope], message: '试试其他关键词或书库。', icon: $r('app.media.ic_search_off') })
+        } else if (this.scope > 0) {
+          ForEach(this.people, (entity: Entity) => {
+            this.person(entity)
+          }, (e: Entity) => e.entity_id + '/' + this.revision)
+        } else if (r.prefs.grid) {
+          tiles({ books: this.books })
+        } else {
+          ForEach(this.books, (book: Book) => {
+            BookRow({ book: book, open: () => { this.remember(); r.go('detail', book.item_id); } })
+          }, (b: Book) => b.item_id + '/' + this.revision)
+        }
+      }.width('100%').padding({ left: 19, right: 19, bottom: 10 })
+    }.layoutWeight(1).width('100%').align(Alignment.Top).scrollBar(BarState.Off)
+      .onScrollStart(() => { if (this.focused) this.getUIContext().getFocusController().clearFocus(); })
+  }
+
+  @Builder
+  pagination() {
+    Row() {
+      Row({ space: 4 }) {
+        glyph({ icon: $r('app.media.ic_chevron_left'), color: r.p.primary, size: 18 })
+        Text('上一页').fontColor(r.p.primary).fontSize(14)
+      }.height(46).opacity(this.trail.length && !this.busy ? 1 : 0.4)
+        .enabled(!!this.trail.length && !this.busy).onClick(() => this.load(this.trail.slice(0, -1)))
+      Blank()
+      if (this.busy) { LoadingProgress().width(21).height(21).color(r.p.primary) }
+      else { Text(this.page + (this.total >= this.page ? ' / ' + this.total : '')).fontSize(14).fontColor(r.p.ink) }
+      Blank()
+      Row({ space: 4 }) {
+        Text('下一页').fontColor(r.p.primary).fontSize(14)
+        glyph({ icon: $r('app.media.ic_chevron_right'), color: r.p.primary, size: 18 })
+      }.height(46).opacity(this.next && !this.busy ? 1 : 0.4).enabled(!!this.next && !this.busy)
+        .onClick(() => this.load(this.trail.concat([this.next])))
+    }.width('100%').padding({ left: 26, right: 26 })
+  }
+
+  build() {
+    Stack({ alignContent: Alignment.Bottom }) {
+      Column() {
+        Row() {
+          backTitle({ title: this.entity() ? this.route.label : '找书' })
+          libraryChoice(this.data)
+        }.width('100%').padding({ left: 6, right: 12 })
+        if (!this.entity()) {
+          Column() {
+            this.searchBox()
+            Row().height(12)
+            Segments({ labels: scopes, index: this.scope, choose: (i: number) => {
+              this.scope = i;
+              this.search(this.query, true);
+            } })
+            Row().height(3)
+          }.padding({ left: 19, right: 19 }).width('100%')
+        }
+        if (!this.scope) { this.tools() }
+        this.results()
+        if (this.next || this.trail.length || this.total > 1) { this.pagination() }
+      }.width('100%').height('100%').padding({ bottom: r.bottom + 83 })
+      if (r.panel === 'filters' && r.routes[r.routes.length - 1]?.key === this.route.key) {
+        ReaderSheet({ title: '收听进度' }) {
+          ForEach(labels, (label: string, i: number) => {
+            option({ text: label, selected: this.filter === i, choose: () => {
+              this.filter = i;
+              r.panel = '';
+              this.load([]);
+            } })
+          })
+        }
+      }
+    }.width('100%').height('100%')
+  }
+}
