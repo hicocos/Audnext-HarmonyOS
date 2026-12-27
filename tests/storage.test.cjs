@@ -1,8 +1,6 @@
 const test = require('node:test')
 const assert = require('node:assert/strict')
-const fs = require('node:fs')
-const path = require('node:path')
-const ts = require('typescript')
+const arkts = require('./arkts.cjs')
 const {services, fixture, session, timeline, point} = require('./fixtures.cjs')
 const {Journal, Recorder, SyncEngine} = require('../.cache/tests/Sync')
 const {Notes} = require('../.cache/tests/Notes')
@@ -13,16 +11,7 @@ const {BookClock} = require('../.cache/tests/Timeline')
 let DatabaseSync
 try { DatabaseSync = require('node:sqlite').DatabaseSync } catch {}
 const sqlTest = (name, run) => test(name, {skip: !DatabaseSync && 'requires Node 22.13 or newer'}, run)
-const code = fs.readFileSync(path.join(__dirname,'../entry/src/main/ets/platform/Database.ets'), 'utf8')
-const compiled = ts.transpileModule(code, { compilerOptions: { target: ts.ScriptTarget.ES2021,
-  module: ts.ModuleKind.CommonJS } }).outputText
-const production = {}
-const libraries = { '@kit.ArkData':{}, './Network':{}, '../core/Sync':require('../.cache/tests/Sync'),
-  '../core/Notes':require('../.cache/tests/Notes') }
-new Function('exports', 'require', compiled)(production, name => {
-  assert.ok(Object.hasOwn(libraries, name), name)
-  return libraries[name]
-})
+const production = arkts('platform/Database', { './Network': {} })
 
 class Rdb {
   constructor() {

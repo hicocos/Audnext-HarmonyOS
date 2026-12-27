@@ -1,5 +1,5 @@
 const assert = require('node:assert/strict')
-const { start, finish, services, wire } = require('./site.cjs')
+const { start, finish, readerFlow, services, wire } = require('./site.cjs')
 const { streamAudio, decode, Disk } = require('./audio.cjs')
 const { MemoryStore } = require('../fixtures.cjs')
 const { Journal, SyncEngine, Recorder } = require('../../.cache/tests/Sync')
@@ -312,6 +312,7 @@ async function run() {
     await finish(ctx.api, ctx.client, ctx.profile)
   }
   console.log('PASS logout and device reuse')
+  await readerFlow(ctx)
 }
 
 run().catch(err => {

@@ -51,6 +51,7 @@ export class HarmonyOutput implements AudioOutput {
   soundIssue: string = '';
   private effects: boolean = true;
   private ducked: boolean = false;
+  private disconnected: boolean = false;
   private cancelLoad?: () => void;
   private cancelSeek?: () => void;
 
@@ -93,6 +94,7 @@ export class HarmonyOutput implements AudioOutput {
     this.actualRate = speed;
     this.soundIssue = '';
     this.ducked = false;
+    this.disconnected = false;
     this.basic = this.skipOnce;
     this.skipOnce = false;
     if (this.needsReload(speed)) {
@@ -148,6 +150,14 @@ export class HarmonyOutput implements AudioOutput {
     });
     av.on('audioOutputDeviceChangeWithInfo', (info: audio.AudioStreamDeviceChangeInfo) => {
       if (valid() && info.changeReason === audio.AudioStreamDeviceChangeReason.REASON_OLD_DEVICE_UNAVAILABLE) {
+        // Mute before the serialized pause command. A late UNDUCK event or
+        // timer adjustment must never restore the speaker before explicit play.
+        this.disconnected = true;
+        try {
+          this.applyVolume();
+        } catch {
+          if (av.state === 'playing') av.pause().catch(() => {});
+        }
         events.interrupt('disconnect');
       }
     });
@@ -209,6 +219,10 @@ export class HarmonyOutput implements AudioOutput {
     }
     const av = this.current;
     if (!av) throw new Error('请重新打开音频');
+    if (this.disconnected) {
+      this.disconnected = false;
+      this.applyVolume();
+    }
     if (av.state !== 'playing') await av.play();
   }
 
@@ -283,7 +297,7 @@ export class HarmonyOutput implements AudioOutput {
   }
 
   private level(): number {
-    return this.volume * this.timerGain * (this.ducked ? 0.2 : 1);
+    return this.disconnected ? 0 : this.volume * this.timerGain * (this.ducked ? 0.2 : 1);
   }
 
   private applyVolume(): void {

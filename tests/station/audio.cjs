@@ -1,8 +1,7 @@
 const { spawn } = require('node:child_process')
-const http = require('node:http')
 const assert = require('node:assert/strict')
-const { randomUUID, createHash } = require('node:crypto')
-const { MediaStream } = require('../../.cache/tests/Media')
+const { createHash } = require('node:crypto')
+const bridge = require('./loopback.cjs')
 
 function decode(input, data) {
   return new Promise((resolve, reject) => {
@@ -20,36 +19,15 @@ function decode(input, data) {
 }
 
 async function streamAudio(source, version, client) {
-  let stream
-  let count = 0
-  const bridge = http.createServer((req, res) => {
-    if (!stream) return res.writeHead(404).end()
-    stream.serve({ path: req.url, range: req.headers.range, method: req.method }, {
-      active: () => !res.destroyed,
-      async headers(status, mime, length, range) {
-        const h = { 'Content-Type': mime, 'Content-Length': length, Connection: 'close', 'Accept-Ranges': 'bytes' }
-        if (range) h['Content-Range'] = range
-        res.writeHead(status, h)
-      },
-      async write(data) {
-        count += data.byteLength
-        res.write(Buffer.from(data))
-      }
-    }).then(() => res.end()).catch(() => res.destroy())
-  })
-  await new Promise((resolve, reject) => {
-    bridge.on('error', reject)
-    bridge.listen(0, '127.0.0.1', resolve)
-  })
+  const connection = bridge()
   try {
-    const host = '127.0.0.1:' + bridge.address().port
-    stream = new MediaStream(source, version, client, host, randomUUID(), s => new TextEncoder().encode(s).buffer)
-    await decode('http://' + host + stream.path)
-    assert.ok(count > 0 && stream.complete(), 'incomplete audio')
-    console.log('Decoded', source.kind, count, 'bytes')
+    const url = await connection.loop.open(source, version, client)
+    await decode(url)
+    assert.ok(connection.bytes() > 0 && connection.loop.current.complete(), 'incomplete audio')
+    assert.equal(connection.loop.failure, undefined)
+    console.log('Decoded', source.kind, connection.bytes(), 'bytes')
   } finally {
-    stream?.stop()
-    bridge.close()
+    connection.close()
   }
 }
 

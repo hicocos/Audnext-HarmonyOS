@@ -1,13 +1,7 @@
 const test = require('node:test')
 const assert = require('node:assert/strict')
-const fs = require('node:fs')
-const path = require('node:path')
-const ts = require('typescript')
+const arkts = require('./arkts.cjs')
 const {emptyPlayer} = require('../.cache/tests/Player')
-
-const source = fs.readFileSync(path.join(__dirname, '../entry/src/main/ets/platform/SystemControls.ets'), 'utf8')
-const js = ts.transpileModule(source, {compilerOptions:{target:ts.ScriptTarget.ES2021,
-  module:ts.ModuleKind.CommonJS}}).outputText
 
 function setup(version = 18, background = true) {
   const states = [], metadata = [], actions = [], tasks = [], listeners = new Map()
@@ -38,12 +32,7 @@ function setup(version = 18, background = true) {
     '@kit.BasicServicesKit': {deviceInfo:{sdkApiVersion:version}},
     '@kit.BackgroundTasksKit': {backgroundTaskManager:manager}
   }
-  const mod = {}
-  new Function('exports','require','canIUse',js)(mod, name => {
-    if (name.startsWith('../core/')) return require('../.cache/tests/' + name.slice(8))
-    assert.ok(Object.hasOwn(modules,name),name)
-    return modules[name]
-  }, () => background)
+  const mod = arkts('platform/SystemControls', modules, () => background)
   const state = {...emptyPlayer(), book:{item_id:'book',media_version_id:'v',title:'山谷'},
     chapter:{chapter_id:'c1',title:'潮汐',start_ms:0,end_ms:60000}, duration:150000,
     playing:true, position:3000, index:0, speed:1.25}

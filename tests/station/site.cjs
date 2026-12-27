@@ -109,4 +109,7 @@ async function finish(api, client, profile) {
   assert.equal(second.deviceId, profile.deviceId)
   await second.disconnect(true)
 }
-module.exports = { start, finish, wire, services: { ...services, wait } }
+async function readerFlow(ctx) {
+  await require('./reader.cjs')(ctx, wire, username, password)
+}
+module.exports = { start, finish, readerFlow, wire, services: { ...services, wait } }

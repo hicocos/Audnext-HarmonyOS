@@ -1,32 +1,15 @@
 const test = require('node:test')
 const assert = require('node:assert/strict')
-const fs = require('node:fs')
-const path = require('node:path')
-const ts = require('typescript')
+const arkts = require('./arkts.cjs')
 const { MemoryStore, services, fixture, response, timeline, origin } = require('./fixtures.cjs')
 const { Journal } = require('../.cache/tests/Sync')
 
-// Run the ArkTS controllers themselves. Substitute the ArkUI observation
-// decorators and device services. All core data and session logic stays intact.
-function controller(file, platform) {
-  const source = fs.readFileSync(path.join(__dirname, '../entry/src/main/ets/model/', file + '.ets'), 'utf8')
-  const js = ts.transpileModule(source, { compilerOptions: { experimentalDecorators: true,
-    target: ts.ScriptTarget.ES2021, module: ts.ModuleKind.CommonJS } }).outputText
-  const mod = {}
-  new Function('exports', 'require', 'ObservedV2', 'Trace', js)(mod, name => {
-    if (name.startsWith('../core/')) return require('../.cache/tests/' + name.slice(8))
-    if (name.startsWith('@kit.')) return {}
-    assert.ok(Object.hasOwn(platform, name), name)
-    return platform[name]
-  }, x => x, () => {})
-  return mod
-}
 class Services { constructor() { Object.assign(this, services) } }
 const platform = {
   '../platform/Database': { NativeServices: Services },
   '../platform/Network': { randomId: services.id, digest: services.hash, HarmonyTransport: class {}, SystemVault: class {} }
 }
-const { Books } = controller('Books', platform)
+const { Books } = arkts('model/Books', platform)
 const profile = {origin, account: {username: 'reader'}, site: {name: '测试站'}, userId: 'reader', deviceId: 'device'}
 const book = {item_id: 'book', title: '近海', media_version_id: 'v1', timeline, library_id: 'one',
   permissions: {play: true, download: true}, availability: 'available'}
@@ -82,7 +65,7 @@ test('in-flight recent pages do not resurrect a book just hidden by the reader',
   assert.deepEqual(books.recent, [])
 })
 
-const { Reader } = controller('Reader', {
+const { Reader } = arkts('model/Reader', {
   ...platform, './Books': { Books },
   '../ui/Theme': { Palette: class {}, Preferences: class { speed = 1 } },
   '../platform/Loopback': { Loopback: class { destroy() {} } },
