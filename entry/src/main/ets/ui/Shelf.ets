@@ -1,5 +1,5 @@
 import { DownloadCenter } from './DownloadCenter';
-import { Book, Collection, Page, TrackFavorite, people } from '../core/Models';
+import { Book, Collection, TrackFavorite } from '../core/Models';
 import { allPages, listCount } from '../core/Library';
 import { offlineTitles } from '../core/Orders';
 import { QueueItem } from '../core/Player';
@@ -147,7 +147,7 @@ export struct ShelfPage {
   collection(list: Collection) {
     Row({ space: 13 }) {
       Stack() {
-        glyph({ icon: $r('app.media.ic_queue_music'), color: r.p.primary, size: 26 })
+        glyph({ icon: $r('app.media.ic_library_music'), color: r.p.primary, size: 26 })
       }.width(50).height(50).borderRadius(14).backgroundColor(r.p.selected)
       Column({ space: 3 }) {
         Text(list.name).fontSize(16).fontWeight(600).fontColor(r.p.ink)
@@ -215,7 +215,7 @@ export struct ShelfPage {
         if (!this.data.collections.length && !this.data.loadingShelf) {
           hint({ title: this.data.localLists ? '暂无可离线收听的书单' : '还没有书单',
             message: this.data.localLists ? '联网打开书单并下载其中的书籍。' : '新建书单，按喜欢的顺序收听。',
-            icon: $r('app.media.ic_queue_music') })
+            icon: $r('app.media.ic_library_music') })
         }
       }
       if (this.data.loadingShelf && !this.pulling) { loading({}) }

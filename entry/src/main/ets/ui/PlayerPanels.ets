@@ -8,7 +8,7 @@ import { clock } from '../core/Timeline';
 import { r } from '../model/Reader';
 import { SpeedOptions, SoundPanel } from './Sound';
 import { randomId } from '../platform/Network';
-import { action, caption, glyph, pill } from './Theme';
+import { action, caption, pill } from './Theme';
 import { failure, hint, link, loading, navRow, section, Segments, switchRow } from './Common';
 import { option, ReaderSheet } from './Drawer';
 import { Chapters } from './Chapters';

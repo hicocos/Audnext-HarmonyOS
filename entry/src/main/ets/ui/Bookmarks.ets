@@ -1,11 +1,11 @@
 import { Book, Bookmark, Point } from '../core/Models';
 import { asMark, Comparison, dirty, Note } from '../core/Notes';
 import { bookmarkText, clock } from '../core/Timeline';
-import { ApiError, explain, NetworkError, safeId } from '../core/Site';
+import { ApiError, NetworkError, safeId } from '../core/Site';
 import { Books } from '../model/Books';
 import { r, Route } from '../model/Reader';
 import { exportText } from '../platform/Documents';
-import { action, caption, glyph, pill } from './Theme';
+import { action, caption, glyph } from './Theme';
 import { backTitle, hint, link, navRow, reach } from './Common';
 import { ConfirmSheet, option, ReaderSheet } from './Drawer';
 

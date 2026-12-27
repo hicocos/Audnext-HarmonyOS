@@ -3,7 +3,7 @@ import { explain, safeId } from '../core/Site';
 import { stamp } from '../core/History';
 import { r, Route } from '../model/Reader';
 import { exportText } from '../platform/Documents';
-import { action, caption, Glass, pill } from './Theme';
+import { action, caption, Glass } from './Theme';
 import { backTitle, failure, header, hint, link, loading, navRow, reach, section, switchRow } from './Common';
 import { ConfirmSheet, ReaderSheet } from './Drawer';
 
@@ -160,7 +160,7 @@ export struct SecurityPage {
               navRow({ icon: $r('app.media.ic_lock'), name: '修改密码', tap: () => { r.panel = 'password'; } })
               navRow({ icon: $r('app.media.ic_mail'), name: '绑定邮箱与邮件提醒', tap: () => r.go('email') })
               if (r.profile?.site.telegram_bot) {
-                navRow({ icon: $r('app.media.ic_send'), name: 'Telegram 提醒', tap: () => { r.panel = 'reminder'; } })
+                navRow({ icon: $r('app.media.ic_notifications_active'), name: 'Telegram 提醒', tap: () => { r.panel = 'reminder'; } })
               }
               navRow({ icon: $r('app.media.ic_download'), name: '导出个人记录', tap: () => r.go('export') })
               navRow({ icon: $r('app.media.ic_devices'), name: '管理登录设备', tap: () => r.go('devices') })

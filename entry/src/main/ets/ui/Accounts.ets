@@ -5,7 +5,7 @@ import { explain, safeId } from '../core/Site';
 import { stamp } from '../core/History';
 import { r, Route } from '../model/Reader';
 import { action, caption, Glass, glyph, pill } from './Theme';
-import { backTitle, failure, header, link, loading, navRow, reach, section } from './Common';
+import { backTitle, failure, link, loading, navRow, reach, section } from './Common';
 import { ConfirmSheet, ReaderSheet } from './Drawer';
 
 @ComponentV2

@@ -7,8 +7,8 @@ import { BookClock, clock } from '../core/Timeline';
 import { readClock, stamp } from '../core/History';
 import { Books } from '../model/Books';
 import { r, Route } from '../model/Reader';
-import { action, caption, Glass, glyph } from './Theme';
-import { failure, header, hint, link, loading, navRow, reach, section } from './Common';
+import { caption, Glass, glyph } from './Theme';
+import { failure, header, loading, navRow, reach, section } from './Common';
 import { option, ReaderSheet } from './Drawer';
 
 interface RecordSummary {

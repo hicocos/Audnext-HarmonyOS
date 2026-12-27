@@ -1,4 +1,4 @@
-import { Book, Bookmark, Page, Person, Progress as ServerProgress, people, statusText } from '../core/Models';
+import { Book, Bookmark, Page, Person, Progress as ServerProgress, statusText } from '../core/Models';
 import { catalog } from '../core/Library';
 import { BookClock, clock } from '../core/Timeline';
 import { ApiError, NetworkError, explain, safeId } from '../core/Site';

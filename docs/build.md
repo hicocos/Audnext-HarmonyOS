@@ -67,6 +67,7 @@ macOS 可使用 `shasum -a 256 -c SHA256SUMS`。Windows PowerShell 可使用 `Ge
 
 ## 常见构建提示
 
+- 首次构建时 Hvigor 5.18.5 可能提示 `entry` 的 `0.0.1` 不符合其 OHPM 模块版本检查。此项目发布 HAP，无需把入口模块单独发布到 OHPM。发行包内的应用版本由 `AppScope/app.json5` 定义并通过成品脚本复核。
 - 缺少 `signingConfig` 时，构建结果是未签名 HAP。真实安装需按上文配置签名。
 - 编译器可能提示部分设备缺少后台任务能力。应用在调用前检查系统能力，API 15 以上才订阅任务取消通知。
 - 为兼容 API 12，头像编码在这个系统版本保留旧版 `packing` 接口，API 13 以上使用 `packToData`。首版未启用 ArkTS 混淆。
