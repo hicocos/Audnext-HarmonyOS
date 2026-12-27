@@ -389,7 +389,8 @@ export struct PlayerPanel {
           r.message('当前音频不可用，请重试');
           return;
         }
-        r.bookPanel({ ...current.book, timeline: timeline.data }, 'listPicker', track);
+        r.bookPanel({ item_id: current.book.item_id, title: current.book.title, cover: current.book.cover,
+          media_version_id: timeline.data.media_version_id, timeline: timeline.data }, 'listPicker', track);
       }, detail: '仅加入当前单集' })
     }
     if (r.local($$.book.item_id)) {

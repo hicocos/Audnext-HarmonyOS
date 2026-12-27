@@ -159,7 +159,7 @@ export struct MessagesPage {
       try {
         await client.json<Object>(remove ? 'DELETE' : 'PUT', path);
       } catch (e) {
-        if (!remove || !(e instanceof ApiError) || ![404, 410].includes(e.status)) throw e;
+        if (!remove || !(e instanceof ApiError) || ![404, 410].includes(e.status)) throw e as Error;
       }
       if (client !== r.client) return;
       if (r.panel === 'removeNotice') r.panel = '';
