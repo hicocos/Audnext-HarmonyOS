@@ -1,3 +1,5 @@
+import { SleepHistory, sleepSetting } from './Sleep';
+import { Practice } from './Practice';
 import { Book, Bookmark } from '../core/Models';
 import { NowPlaying } from '../core/Player';
 import { SkipSettings } from '../core/Playback';
@@ -182,6 +184,9 @@ export struct PlayerPanel {
         link({ label: '再听一章', tap: () => r.player?.extendTimer(0) })
       }
     }
+    if (r.rememberSleep && r.sleepRecord && !this.state.timerAt && !this.state.timerEnd && !this.state.timerItems) {
+      SleepHistory({ record: r.sleepRecord })
+    }
     section({ title: '按时间' })
     Row({ space: 9 }) {
       ForEach([15, 30, 60], (m: number) => {
@@ -223,45 +228,8 @@ export struct PlayerPanel {
         else r.message(this.state.singleTrack ? '请输入 1 到 99 条' : '请输入 1 到 99 章');
       } })
     }.width('100%').margin({ top: 12 })
-  }
-
-  @Builder
-  clipOptions() {
-    section({ title: '复听次数' })
-    Segments({ labels: ['2 次', '3 次', '5 次', '10 次', '无限'], index: [2, 3, 5, 10, 0].indexOf(r.prefs.repeatCount),
-      choose: (i: number) => {
-        const count = [2, 3, 5, 10, 0][i];
-        r.settings(p => { p.repeatCount = count; });
-        if (this.state.repeatB >= 0) r.player?.repeat(this.state.repeatA, this.state.repeatB, count);
-      } })
-    Text('当前进度  ' + clock(this.state.position)).width('100%').fontColor(r.p.muted).fontSize(15)
-      .margin({ top: 10, bottom: 12 })
-    navRow({ icon: $r('app.media.ic_my_location'), name: '设为起点 A', tap: () => r.player?.repeat(this.state.position),
-      detail: this.state.repeatA < 0 ? '未设置' : clock(this.state.repeatA) })
-    navRow({ icon: $r('app.media.ic_repeat'), name: '设为终点 B', tap: () => {
-      if (this.state.repeatA < 0) {
-        r.message('请先设置起点');
-        return;
-      }
-      try {
-        r.player?.repeat(this.state.repeatA, this.state.position, r.prefs.repeatCount);
-        r.player?.seek(this.state.repeatA);
-        r.panel = '';
-      } catch (e) { r.message(explain(e as Error)); }
-    }, detail: this.state.repeatB < 0 ? '未设置' : clock(this.state.repeatB) })
-    Row({ space: 8 }) {
-      Button('复听前 30 秒').layoutWeight(1).height(47).backgroundColor(r.p.primary).fontColor(r.p.onPrimary)
-        .enabled(this.state.position >= 500).onClick(() => {
-          const a = Math.max(0, this.state.position - 30000);
-          r.player?.repeat(a, this.state.position, r.prefs.repeatCount);
-          r.player?.seek(a);
-          r.player?.play();
-          r.panel = '';
-        })
-      if (this.state.repeatA >= 0) {
-        link({ label: '结束复听', tap: () => { r.player?.repeat(); r.panel = ''; } })
-      }
-    }.width('100%').margin({ top: 14 })
+    Divider().color(r.p.hairline).margin({ top: 12, bottom: 8 })
+    sleepSetting()
   }
 
   @Builder
@@ -367,7 +335,7 @@ export struct PlayerPanel {
         else if (this.panel === 'source') { playbackChoices(true) }
         else if (this.panel === 'timer') { this.sleep() }
         else if (this.panel === 'skip') { this.skip() }
-        else if (this.panel === 'repeat') { this.clipOptions() }
+        else if (this.panel === 'repeat') { Practice({ state: this.state }) }
         else if (this.panel === 'more' && this.state.book) { this.more({ book: this.state.book! }) }
         else if (this.panel === 'bookmarks' && this.state.book) { this.bookmarks({ book: this.state.book! }) }
       }

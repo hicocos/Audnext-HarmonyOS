@@ -1,3 +1,4 @@
+import { sleepSetting } from './Sleep';
 import { effectLabel } from '../core/AudioSettings';
 import { adaptiveColor } from '../core/Colors';
 import { SpeedOptions } from './Sound';
@@ -168,6 +169,7 @@ export struct SettingsPage {
       fadeOptions()
       switchRow({ title: '到时播完本章再停', checked: r.prefs.finishChapter,
         toggle: (v: boolean) => r.settings(p => { p.finishChapter = v; }) })
+      sleepSetting()
       switchRow({ title: '封面手势', checked: r.prefs.gestures, toggle: (v: boolean) => r.settings(p => { p.gestures = v; }),
         note: '双击两侧快退或快进，长按添加书签' })
       switchRow({ title: '显示剩余收听时间', checked: r.prefs.remaining, toggle: (v: boolean) => r.settings(p => { p.remaining = v; }) })

@@ -1,6 +1,7 @@
 import { Download, Downloads, validCopy } from '../core/Downloads';
 import { PageName, PanelName } from '../core/Navigation';
 import { BookLink } from '../core/Sharing';
+import { SleepRecord } from '../core/Practice';
 import { canDownload } from '../core/Library';
 import { AudioFiles, networkType } from '../platform/Storage';
 import { checkRelease } from '../core/Release';
@@ -53,6 +54,8 @@ export class Reader {
   @Trace books?: Books;
   @Trace audio: NowPlaying = emptyPlayer();
   @Trace individualSpeed?: number;
+  @Trace rememberSleep: boolean = true;
+  @Trace sleepRecord?: SleepRecord;
   @Trace copies: Download[] = [];
   @Trace grants: Map<string, string> = new Map();
   @Trace connected: boolean = true;
@@ -280,6 +283,19 @@ export class Reader {
     else this.settings(p => { p.speed = speed; });
   }
 
+  bedtime(enabled: boolean): void {
+    if (!this.client || !this.db) return;
+    this.db.write(this.client.owner, 'prefs', 'rememberSleep', enabled);
+    this.rememberSleep = enabled;
+    this.player?.rememberBedtime(enabled);
+    if (!enabled) this.clearSleepRecord();
+  }
+
+  clearSleepRecord(): void {
+    if (this.client) this.db?.remove(this.client.owner, 'prefs', 'sleepRecord');
+    this.sleepRecord = undefined;
+  }
+
   message(text: string): void {
     clearTimeout(this.notice);
     this.toast = text;
@@ -360,6 +376,18 @@ export class Reader {
     const files = new AudioFiles(this.context!.filesDir);
     this.output = new HarmonyOutput(client, this.loop, files);
     const player = new Player(commands, sync, this.output, this.platform, profile.site);
+    this.rememberSleep = this.db.read<boolean>(client.owner, 'prefs', 'rememberSleep') ?? true;
+    this.sleepRecord = this.rememberSleep ? this.db.read<SleepRecord>(client.owner, 'prefs', 'sleepRecord') : undefined;
+    player.rememberBedtime(this.rememberSleep);
+    player.onBedtime = (point: SleepRecord) => {
+      if (client !== this.client || !this.rememberSleep) return;
+      try {
+        this.db?.write(client.owner, 'prefs', 'sleepRecord', point);
+        this.sleepRecord = point;
+      } catch {
+        this.message('未能保存睡前位置');
+      }
+    };
     const downloads = new Downloads(client, this.db, this.platform, files, commands, sync);
     this.downloads = downloads;
     this.connected = networkType() !== 'offline';
@@ -554,6 +582,8 @@ export class Reader {
       this.profile = undefined;
       this.audio = emptyPlayer();
       this.individualSpeed = undefined;
+      this.sleepRecord = undefined;
+      this.rememberSleep = true;
       this.loginOrigin = '';
       this.loginName = '';
       this.loginError = '';

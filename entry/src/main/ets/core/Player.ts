@@ -1,5 +1,6 @@
 import { Cancellation } from './Cancel';
 import { rateAllowed } from './AudioSettings';
+import { SleepRecord, sleepRecord } from './Practice';
 import { Downloads, OfflineCopy } from './Downloads';
 import { Book, Chapter, MediaResource, Playback, Progress, Session, Site } from './Models';
 import { ApiError, explain, NetworkError, safeId } from './Site';
@@ -139,6 +140,8 @@ export class Player {
   private queueIndex = -1;
   private queueTitle = '';
   private queueStop = -1;
+  private bedtime?: SleepRecord;
+  private rememberSleep = true;
   private desired?: QueueItem;
   preference = 'auto';
   automatic = true;
@@ -152,6 +155,7 @@ export class Player {
   onChange?: (value: NowPlaying) => void;
   onMessage?: (message: string) => void;
   onFinished?: (book: Book) => void;
+  onBedtime?: (point: SleepRecord) => void;
   speedFor?: (item: string) => number;
 
   constructor(api: PlaybackApi, sync: SyncEngine, output: AudioOutput, system: Services, site: Site) {
@@ -289,6 +293,7 @@ export class Player {
     this.wants = false;
     this.focusResume = false;
     this.desired = undefined;
+    this.bedtime = undefined;
     this.clearQueue();
     return this.command(id, async () => {
       const speed = this.chosenRate;
@@ -763,8 +768,29 @@ export class Player {
     });
   }
 
-  sleep(minutes: number, chapters: number = 0): void {
+  rememberBedtime(enabled: boolean): void {
+    this.rememberSleep = enabled;
+    if (!enabled) this.bedtime = undefined;
+  }
+
+  private endTimer(): void {
+    const book = this.now.book;
+    if (this.bedtime && book && this.rememberSleep) {
+      const point = sleepRecord(this.bedtime, book.item_id, book.media_version_id ?? '', this.now.position);
+      if (point) this.onBedtime?.(point);
+    }
+    this.sleep(0);
+    this.onMessage?.('定时结束，已暂停');
+  }
+
+  sleep(minutes: number, chapters: number = 0, preserveStart: boolean = false): void {
     if (!Number.isInteger(minutes) || !Number.isInteger(chapters) || minutes < 0 || chapters < 0) return;
+    if (!preserveStart) {
+      const book = this.now.book;
+      this.bedtime = this.rememberSleep && (minutes || chapters) && book?.media_version_id ?
+        { item: book.item_id, version: book.media_version_id, title: book.title.slice(0, 256),
+          from: this.now.position, created: Date.now() } : undefined;
+    }
     this.now.timerAt = minutes > 0 ? Date.now() + Math.min(minutes, 360) * 60000 : 0;
     this.now.timerEnd = 0;
     this.queueStop = -1;
@@ -808,6 +834,7 @@ export class Player {
       a < -1 || a >= this.now.duration || (b >= 0 && (b - a < 500 || b > this.now.duration))) {
       throw new Error('请把终点设置在起点至少半秒之后');
     }
+    if (b >= 0 && (this.now.timerEnd || this.queueStop >= 0)) this.sleep(0);
     this.now.repeatA = a;
     this.now.repeatB = b;
     this.now.repeatCount = b < 0 ? 0 : count;
@@ -852,6 +879,7 @@ export class Player {
     const active = this.active;
     if (!Number.isFinite(request) || !this.now.duration) return Promise.resolve();
     const at = clamp(Math.floor(request), 0, this.now.duration - 1);
+    if (this.now.timerEnd && at >= this.now.timerEnd) this.sleep(0);
     this.pausedSince = undefined;
     if (!this.wants) this.idleSince = this.output.now();
     if (!active) {
@@ -1028,10 +1056,10 @@ export class Player {
     const inside = end < (active.limit ?? this.now.duration) && active.clock.index(end - 1) === active.clock.index(end);
     const stopHere = (this.now.timerEnd > 0 && end >= this.now.timerEnd) ||
       (expires && !(this.finishTimerChapter && inside));
-    if (expires && !stopHere) this.sleep(0, 1);
+    if (expires && !stopHere) this.sleep(0, 1, true);
     if (stopHere) {
       this.wants = false;
-      this.sleep(0);
+      this.endTimer();
     }
     if (this.wants && !stopHere && this.now.repeatB > 0 && end >= this.now.repeatB && this.loopAgain()) {
       this.command(id, () => this.change(active, this.now.repeatA, id));
@@ -1051,6 +1079,7 @@ export class Player {
         this.selectQueue(this.queueIndex + 1);
         return;
       }
+      if (this.now.timerAt || this.now.timerEnd || this.queueStop >= 0) this.endTimer();
       this.wants = false;
       this.now.loading = false;
       this.now.message = '已听完';
@@ -1110,10 +1139,10 @@ export class Player {
   // Called by the ability's clock while the UI is hidden as well as while it is visible.
   pulse(): void {
     if (this.now.timerAt > 0 && Date.now() >= this.now.timerAt) {
-      if (this.finishTimerChapter && this.clock && this.now.playing) this.sleep(0, 1);
+      if (this.finishTimerChapter && this.clock && this.now.playing) this.sleep(0, 1, true);
       else {
         this.pause();
-        this.sleep(0);
+        this.endTimer();
         return;
       }
     }

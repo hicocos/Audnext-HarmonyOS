@@ -1,0 +1,40 @@
+const test=require('node:test')
+const assert=require('node:assert/strict')
+const {initialClip,adjustClip,clipFromTouch,previousClip}=require('../.cache/tests/Practice')
+const c={chapter_id:'two',start_ms:60000,end_ms:130000}
+test('repeat range uses whole-book milliseconds, switchable between a chapter and full book',()=>{
+  const current=initialClip(c,180000)
+  assert.deepEqual(current,{left:60000,right:130000,whole:false})
+  const a=clipFromTouch(c,180000,current,true,0.5)
+  assert.deepEqual(a,{left:95000,right:130000,whole:false})
+  const b=clipFromTouch(c,180000,a,false,0.4)
+  assert.deepEqual(b,{left:95000,right:97000,whole:false})
+  const across=adjustClip(c,180000,b,true,59000)
+  assert.ok(across.whole)
+  assert.equal(clipFromTouch(c,180000,across,false,0.9).right,162000)
+  assert.equal(clipFromTouch(c,180000,across,true,-7).left,0)
+  assert.equal(adjustClip(c,180000,across,true,NaN),across)
+})
+test('last 30 seconds extends past a chapter boundary and short chapters expand safely',()=>{
+  assert.deepEqual(previousClip(c,81000),{left:51000,right:81000,whole:true})
+  assert.deepEqual(initialClip({...c,start_ms:129300},130000),{left:128000,right:130000,whole:true})
+  assert.deepEqual(initialClip(c,180000,45000,85000),{left:45000,right:85000,whole:true})
+})
+test('scrubbing snaps to seconds without moving precisely timed chapter edges',()=>{
+  const exact={...c,start_ms:60743,end_ms:130285}
+  const clip=initialClip(exact,180000)
+  assert.equal(clipFromTouch(exact,180000,clip,true,0).left,60743)
+  assert.equal(clipFromTouch(exact,180000,clip,false,1).right,130285)
+  assert.equal(clipFromTouch(exact,180000,clip,true,.379).left%1000,0)
+})
+test('bedtime recovery never mixes offsets across books or file revisions',()=>{
+  const {sleepRecord,earlier}=require('../.cache/tests/Practice')
+  const start={item:'one',version:'v1',title:'白露',from:100000,created:1400}
+  assert.equal(sleepRecord(start,'one','v1',100000),undefined)
+  assert.equal(sleepRecord(start,'one','v2',2500000).until,undefined)
+  assert.equal(sleepRecord(start,'two','v1',2500000).until,undefined)
+  const value=sleepRecord(start,'one','v1',700000)
+  assert.equal(earlier(value,5),400000)
+  assert.equal(earlier(value,10),undefined)
+  assert.equal(earlier(value,0),undefined)
+})
