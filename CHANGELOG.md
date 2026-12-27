@@ -2,7 +2,7 @@
 
 ## 0.0.2 · 2026-12-28
 
-[下载 0.0.2](https://github.com/hicocos/Audnext-HarmonyOS/releases/tag/0.0.2) · [界面预览](docs/screens.md) · [安卓 0.0.1 至 0.0.33 的 95 条对照](docs/android-parity.md)
+[下载 0.0.2](https://github.com/hicocos/Audnext-HarmonyOS/releases/tag/0.0.2) · [界面预览](docs/screens.md) · [安卓更新日志和界面设计的 95 条对照](docs/android-parity.md)
 
 ### 连接与登录
 

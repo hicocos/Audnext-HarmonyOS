@@ -42,7 +42,7 @@
 
 ## 与安卓端的对应关系
 
-本版按 [Android 0.0.33](https://github.com/hicocos/Audnext-App/releases/tag/0.0.33) 公开日志整理了 [95 条对照记录](docs/android-parity.md)，标出后续版本的行为变化和鸿蒙实现。首页、专辑、播放器与底栏使用海湾、昼夜潮汐和封面取色。清透玻璃下可开启声音光效。系统播放器在 API 13 起提供音量事件，API 12 的系统播放通路保留静态效果。
+本版逐条对照了[安卓 0.0.1 至 0.0.32 的 92 条更新](https://github.com/hicocos/Audnext-App/blob/0.0.32/CHANGELOG.md)，也采用了[安卓 0.0.33 源码中的 3 项界面设计](https://github.com/hicocos/Audnext-App/blob/fdc322ca571a187bd22364d5457f57a29b106fb4/CHANGELOG.md)。[95 条对照记录](docs/android-parity.md)列出了鸿蒙端的入口、实现和平台差异。登录和首页随昼夜切换海湾插画，专辑、播放器与底栏跟随封面换色。清透玻璃下可开启声音光效。系统播放器在 API 13 起提供音量事件，API 12 的系统播放通路保留静态效果。
 
 - 原生 ArkTS / ArkUI 界面，Media Kit、Audio Kit 和 C++ 音频处理。与站点使用同源会话，需要管理员开放相应的同源播放和下载权限。独立 App 设备证书登录与此会话分开。
 - 鸿蒙 AVSession 向系统提供章节、播放状态、收藏和当前播放列表。锁屏、蓝牙和卡片上可见的按钮由设备决定。安卓厂商播放岛和蓝牙整库浏览没有直接对应的鸿蒙实现。

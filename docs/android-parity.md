@@ -1,6 +1,6 @@
 # 鸿蒙 0.0.2 与安卓更新日志逐项对照
 
-对照 [Audnext Android 0.0.33 的更新日志](https://github.com/hicocos/Audnext-App/blob/0.0.33/CHANGELOG.md)，从 0.0.1 到 0.0.33 共 95 条。表中 08.2 表示安卓 0.0.8 的第 2 条。后续版本改过的交互，按最新定义实现。
+本表收录[安卓 0.0.1 至 0.0.32 的 92 条更新](https://github.com/hicocos/Audnext-App/blob/0.0.32/CHANGELOG.md)和[安卓 0.0.33 源码中的 3 项界面设计](https://github.com/hicocos/Audnext-App/blob/fdc322ca571a187bd22364d5457f57a29b106fb4/CHANGELOG.md)，共 95 条。表中 08.2 表示安卓 0.0.8 的第 2 条。后续版本改过的交互，按最新定义实现。
 
 这里记录功能、入口和代码位置。已实际执行的检查另见[验证记录](validation.md)，系统播控、桌面、蓝牙等还需要[真机核对](device-checklist.md)。安卓厂商扩展和系统安装流程在表中单独说明。源码简称对应 [ArkUI 界面](../entry/src/main/ets/ui)、[业务逻辑](../entry/src/main/ets/core)、[应用状态](../entry/src/main/ets/model)、[系统接口](../entry/src/main/ets/platform)、[服务卡片](../entry/src/main/ets/cards)和[音频处理](../entry/src/main/cpp)。
 
@@ -118,7 +118,7 @@
 
 ## 海湾主题与声音光效
 
-以下三项参照 [安卓 0.0.33 正式版](https://github.com/hicocos/Audnext-App/releases/tag/0.0.33)。美术使用 [Audnext Desktop 0.3 的公开资源](https://github.com/hicocos/Audnext-Desktop/tree/beaaca7ef1e5197856ebde98f105f4aed6632fc2/apps/assets)，转换方式见 [prepare_artwork.py](../scripts/prepare_artwork.py)。
+以下三项参照[安卓源码提交 fdc322c](https://github.com/hicocos/Audnext-App/commit/fdc322ca571a187bd22364d5457f57a29b106fb4)。美术使用 [Audnext Desktop 0.3 的公开资源](https://github.com/hicocos/Audnext-Desktop/tree/beaaca7ef1e5197856ebde98f105f4aed6632fc2/apps/assets)，转换方式见 [prepare_artwork.py](../scripts/prepare_artwork.py)。
 
 | 条目 | 安卓变更 | 鸿蒙 0.0.2 的行为与实现位置 |
 | --- | --- | --- |
