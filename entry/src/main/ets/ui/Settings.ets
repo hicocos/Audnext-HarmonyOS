@@ -1,3 +1,4 @@
+import { VERSION } from '../core/Release';
 import { sleepSetting } from './Sleep';
 import { effectLabel } from '../core/AudioSettings';
 import { adaptiveColor } from '../core/Colors';
@@ -228,7 +229,7 @@ export struct SettingsPage {
     section({ title: '关于' })
     Column() {
       navRow({ icon: $r('app.media.ic_info'), name: '关于 Audnext', tap: () => r.go('about'),
-        detail: r.release ? '新版本 ' + r.release : '版本 0.0.1' })
+        detail: r.release ? '新版本 ' + r.release : '版本 ' + VERSION })
       switchRow({ title: '启动时检查更新', checked: r.prefs.updates,
         toggle: (v: boolean) => r.settings(p => { p.updates = v; }) })
     }.width('100%').padding(6).attributeModifier(new Glass(r.p, 22))

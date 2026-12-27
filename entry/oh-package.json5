@@ -1,6 +1,6 @@
 {
   "name": "entry",
-  "version": "0.0.1",
+  "version": "0.0.2",
   "description": "Audnext 手机客户端",
   "dependencies": { "libaudnext.so": "file:./src/main/cpp/types/libaudnext" }
 }

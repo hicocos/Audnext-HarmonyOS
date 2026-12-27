@@ -1,4 +1,4 @@
-import { PROJECT, VERSION } from '../core/Release';
+import { BUILD_NUMBER, PROJECT, VERSION } from '../core/Release';
 import { r } from '../model/Reader';
 import { caption, Glass, glyph, pill } from './Theme';
 import { header, link, reach, switchRow } from './Common';
@@ -45,7 +45,7 @@ export struct AboutPage {
             }.width(92).height(92).attributeModifier(new Glass(r.p, 24))
             Text('Audnext').fontSize(27).fontWeight(600).letterSpacing(-0.7).fontColor(r.p.word)
               .margin({ top: 10, bottom: 3 })
-            caption({ text: '版本 ' + VERSION + ' (1)', color: r.p.muted })
+            caption({ text: '版本 ' + VERSION + ' (' + BUILD_NUMBER + ')', color: r.p.muted })
             Row({ space: 9 }) {
               pill({ text: r.checking ? '检查中' : '检查更新', icon: $r('app.media.ic_update'), p: r.p, tap: () => r.check() })
               if (r.release) {

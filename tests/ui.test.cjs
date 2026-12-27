@@ -2,7 +2,7 @@ const test = require('node:test')
 const assert = require('node:assert/strict')
 const fs = require('node:fs')
 const path = require('node:path')
-const { VERSION } = require('../.cache/tests/Release')
+const { VERSION, BUILD_NUMBER } = require('../.cache/tests/Release')
 
 const root = path.join(__dirname, '..')
 const main = path.join(root, 'entry', 'src', 'main')
@@ -43,6 +43,7 @@ test('app resources and version references are complete and the entry point stay
   const app = json('AppScope/app.json5').app
   assert.equal(app.bundleName,'com.audnext.reader')
   assert.equal(app.versionName,VERSION)
+  assert.equal(app.versionCode, BUILD_NUMBER)
   assert.ok(Number.isSafeInteger(app.versionCode) && app.versionCode>0)
   for(const file of ['package.json','oh-package.json5','entry/oh-package.json5','entry/src/main/cpp/types/libaudnext/oh-package.json5']){
     assert.equal(json(file).version,VERSION,file)

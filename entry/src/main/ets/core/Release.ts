@@ -1,6 +1,7 @@
 import { Transport } from './Site';
 
-export const VERSION = '0.0.1';
+export const VERSION = '0.0.2';
+export const BUILD_NUMBER = 2;
 export const PROJECT = 'https://github.com/hicocos/Audnext-HarmonyOS';
 
 export interface UpdateSchedule {
