@@ -56,24 +56,38 @@ function sha(text) { return createHash('sha256').update(text).digest('hex') }
 module.exports = { origin, api, point, timeline, session, loginBody, cookies, response, fixture, sha, randomUUID }
 
 class MemoryStore {
-  constructor() { this.data = new Map() }
+  constructor() { this.data = new Map(); this.index = new Map() }
   key(owner, box, name) { return [owner, box, name].join('\0') }
   read(owner, box, name) {
     const value = this.data.get(this.key(owner, box, name))
     return value === undefined ? undefined : JSON.parse(value)
   }
-  list(owner, box, limit) {
+  list(owner, box, limit, group) {
     const prefix = this.key(owner, box, '')
-    const keys = [...this.data.keys()].filter(key => key.startsWith(prefix)).sort().slice(0, limit)
+    const keys = [...this.data.keys()].filter(key => key.startsWith(prefix) &&
+      (group === undefined || this.index.get(key)?.group === group)).sort().slice(0, limit)
     return keys.map(key => JSON.parse(this.data.get(key)))
   }
-  write(owner, box, name, value) {
-    this.data.set(this.key(owner, box, name), JSON.stringify(value))
+  ranked(owner, box, minimum, limit, offset = 0) {
+    const prefix = this.key(owner, box, '')
+    return [...this.index.entries()].filter(([k, v]) => k.startsWith(prefix) && v.priority >= minimum)
+      .sort(([a,x],[b,y])=>y.priority-x.priority || (a<b?-1:a>b?1:0))
+      .slice(offset,limit === undefined ? undefined : offset+limit)
+      .map(([key])=>JSON.parse(this.data.get(key)))
   }
-  remove(owner, box, name) { this.data.delete(this.key(owner, box, name)) }
+  write(owner, box, name, value, priority = 0, group = '') {
+    const key = this.key(owner, box, name)
+    this.data.set(key, JSON.stringify(value))
+    this.index.set(key, {priority,group})
+  }
+  remove(owner, box, name) {
+    this.data.delete(this.key(owner, box, name))
+    this.index.delete(this.key(owner, box, name))
+  }
   transaction(action) {
     const before = new Map(this.data)
-    try { action() } catch (e) { this.data = before; throw e }
+    const index = new Map(this.index)
+    try { action() } catch (e) { this.data = before; this.index = index; throw e }
   }
 }
 const services = { id: randomUUID, hash: sha, wait: async () => {} }

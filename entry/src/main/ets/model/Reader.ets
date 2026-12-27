@@ -405,18 +405,23 @@ export class Reader {
     this.waiting = downloads.waiting();
     this.checkAt = 0;
     downloads.restore();
-    this.pending = journal.pending();
-    books.conflicts = journal.branches().filter(row => !!row.conflict).length;
+    const initial = journal.working();
+    this.pending = journal.pending(initial);
+    books.updateQueue(initial);
+    let revision = journal.revision;
+    let status = sync.message;
     sync.onChange = () => {
       if (client !== this.client) return;
       this.syncBusy = sync.busy();
-      this.pending = journal.pending();
-      if (!this.syncBusy) {
-        books.conflicts = journal.branches().filter(row => !!row.conflict).length;
-        if (this.visible && this.tab === 0) books.refreshToday();
-        this.syncSignal++;
-        books.history = journal.history();
-      }
+      if (this.syncBusy || (revision === journal.revision && status === sync.message)) return;
+      revision = journal.revision;
+      status = sync.message;
+      const rows = journal.working();
+      this.pending = journal.pending(rows);
+      books.updateQueue(rows);
+      if (this.visible && this.tab === 0) books.refreshToday();
+      this.syncSignal++;
+      books.history = journal.history(48);
     };
     client.onExpired = () => {
       if (client === this.client && !this.closing) {

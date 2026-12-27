@@ -187,6 +187,7 @@ export class Downloads {
   private stopped = false;
   private transfer?: Promise<void>;
   private task?: Cancellation;
+  private activeDone?: Promise<void>;
   private active = '';
   private cancelled = new Set<string>();
   private revisions = new Map<string, number>();
@@ -325,6 +326,8 @@ export class Downloads {
       if (!row) return;
       const item = row.item.item_id;
       this.active = item;
+      let complete: () => void = () => {};
+      this.activeDone = new Promise<void>(resolve => { complete = resolve; });
       this.task = new Cancellation();
       const signal = this.task;
       this.cancelled.delete(item);
@@ -375,6 +378,8 @@ export class Downloads {
       } finally {
         this.active = '';
         this.task = undefined;
+        this.activeDone = undefined;
+        complete();
       }
     }
   }
@@ -418,7 +423,8 @@ export class Downloads {
     if (this.stopped || site.web_playback === false) return;
     const target = await this.playback.create(book, site, [{ container: 'mp3', codec: 'mp3' },
       { container: 'mp4', codec: 'aac' }, { container: 'flac', codec: 'flac' }], 'auto', undefined, signal);
-    await this.playback.close(target.session);
+    const close = this.playback.close(target.session);
+    await (signal ? signal.watch(close) : close);
     row.branch = target.session.branch_id;
   }
 
@@ -445,7 +451,7 @@ export class Downloads {
     const pending = this.active === item;
     if (pending) { this.cancelled.add(item); this.task?.cancel(); }
     this.save({ ...row, status: 'removing', message: '正在清理文件' });
-    if (pending) await this.transfer;
+    if (pending) await this.activeDone;
     if (this.stopped) return;
     try {
       await this.discard(row);
@@ -544,7 +550,7 @@ export class Downloads {
     if (reachable) {
       if (this.sync.journal.recent(item)?.pending) await this.sync.flush().catch(() => {});
       const local = this.sync.journal.recent(item);
-      if (!local?.pending && !this.sync.journal.branches().some(b => b.session.item_id === item && !!b.conflict)) {
+      if (!local?.pending && !this.sync.journal.working().some(b => b.session.item_id === item && !!b.conflict)) {
         const progress = await this.client.get<Progress>('items/' + safeId(item) + '/progress', signal).catch(() => undefined);
         if (progress?.position?.media_version_id === row.version) position = progress.position.book_ms;
         const branch = row.branch && this.sync.journal.branch(row.branch);

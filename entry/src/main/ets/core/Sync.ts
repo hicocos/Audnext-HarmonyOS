@@ -127,6 +127,7 @@ function eventKey(sequence: number): string {
 
 export class Journal {
   readonly owner: string;
+  revision = 0;
   private db: Store;
   private system: Services;
 
@@ -147,7 +148,10 @@ export class Journal {
   }
 
   private save(row: Branch): void {
-    this.db.write(this.owner, 'branches', row.session.branch_id, row);
+    const work = row.unsent || row.needsClose || row.conflict || row.frozen || row.pending;
+    this.db.write(this.owner, 'branches', row.session.branch_id, row,
+      work ? Math.max(1, row.touched ?? 0) : 0);
+    this.revision++;
   }
 
   private load(id: string): Branch {
@@ -164,8 +168,16 @@ export class Journal {
     return this.db.list<Branch>(this.owner, 'branches');
   }
 
-  pending(): number {
-    return this.branches().reduce((n, row) => n + row.unsent + (row.conflict ? 1 : 0), 0);
+  working(): Branch[] {
+    return this.db.ranked<Branch>(this.owner, 'branches', 1);
+  }
+
+  pending(rows: Branch[] = this.working()): number {
+    return rows.reduce((n, row) => n + row.unsent + (row.conflict ? 1 : 0), 0);
+  }
+
+  receipts(): Receipt[] {
+    return this.db.ranked<Receipt>(this.owner, 'receipts', 0, 20);
   }
 
   days(): Heard[] {
@@ -201,8 +213,8 @@ export class Journal {
     return this.db.read<Resume>(this.owner, 'recent', item);
   }
 
-  history(): Resume[] {
-    return this.db.list<Resume>(this.owner, 'recent').sort((a: Resume, b: Resume) => b.at - a.at);
+  history(limit?: number, offset?: number): Resume[] {
+    return this.db.ranked<Resume>(this.owner, 'recent', 0, limit, offset);
   }
 
   record(book: Book, id: string, events: EventPoint[], now: number = Date.now()): void {
@@ -239,7 +251,7 @@ export class Journal {
       if (listened > 0) this.heard(now, listened, book, row.last);
       if (row.mode !== 'history_only') {
         const recent: Resume = { book: compact(book), position: row.last, branch: id, pending: maySync, at: now };
-        this.db.write(this.owner, 'recent', book.item_id, recent);
+        this.db.write(this.owner, 'recent', book.item_id, recent, recent.at);
       }
       this.save(row);
     });
@@ -287,7 +299,7 @@ export class Journal {
       // Reload after await. New events may have arrived while this exact batch was in flight.
       const row = this.load(batch.branch_id);
       if (row.pending !== raw) throw new Error('进度批次已变化');
-      this.db.write(this.owner, 'receipts', batch.branch_id, receipt);
+      this.db.write(this.owner, 'receipts', batch.branch_id, receipt, Date.now());
       row.base = receipt.next_base_revision ?? row.base;
       row.conflict = receipt.outcome === 'conflict_pending' ? safeId(receipt.conflict_id ?? '') : undefined;
       if (receipt.outcome === 'history_only') row.mode = 'history_only';
@@ -298,7 +310,7 @@ export class Journal {
       const recent = this.recent(row.session.item_id);
       if (recent?.branch === batch.branch_id && !row.conflict && row.unsent === 0) {
         recent.pending = false;
-        this.db.write(this.owner, 'recent', row.session.item_id, recent);
+        this.db.write(this.owner, 'recent', row.session.item_id, recent, recent.at);
       }
     });
   }
@@ -357,7 +369,7 @@ export class Journal {
         recent.position = result.progress.position;
         recent.pending = false;
       } else if (row.unsent === 0) recent.pending = false;
-      this.db.write(this.owner, 'recent', row.session.item_id, recent);
+      this.db.write(this.owner, 'recent', row.session.item_id, recent, recent.at);
     });
   }
 }
@@ -415,7 +427,7 @@ export class SyncEngine {
     do {
       this.requested = false;
       this.message = '';
-      for (const row of this.journal.branches()) {
+      for (const row of this.journal.working()) {
         if (this.stopped) return;
         if (!row.unsent && !row.needsClose && !row.conflict && !row.frozen) continue;
         const id = row.session.branch_id;

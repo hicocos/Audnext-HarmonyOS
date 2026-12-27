@@ -142,3 +142,44 @@ test('metered downloads wait. A verified copy plays without a sync grant but a p
   assert.equal(manager.list().length,0)
   assert.equal(disk.files.size,0)
 })
+
+test('removing a stalled download does not wait for unrelated queued books', {timeout:2000},async()=>{
+  let startFirst, startNext, releaseNext
+  const first = new Promise(resolve=>{startFirst=resolve})
+  const next = new Promise(resolve=>{startNext=resolve})
+  const gate = new Promise(resolve=>{releaseNext=resolve})
+  const {manager}=stack((req,path)=>{
+    if(path==='items/item') {startFirst();return new Promise(()=>{})}
+    if(path==='items/next') {startNext();return gate}
+  })
+  manager.enqueue(site,book)
+  await first
+  manager.enqueue(site,{...book,item_id:'next',media_version_id:'v2',timeline:{...timeline,media_version_id:'v2'}})
+  const removal=manager.remove('item')
+  await next
+  await removal
+  assert.equal(manager.find('item'),undefined)
+  assert.equal(manager.find('next').status,'running')
+  releaseNext(response({},403))
+  await manager.run()
+  assert.equal(manager.find('next').status,'denied')
+})
+
+test('a stale license result never resurrects a copy removed while verification is pending', async()=>{
+  let verify=false,release,enter
+  const pending=new Promise(resolve=>{release=resolve})
+  const started=new Promise(resolve=>{enter=resolve})
+  const {manager,disk}=stack((req,path)=>{
+    if(verify && path.endsWith('/download')) {enter();return pending}
+  })
+  manager.enqueue(site,book)
+  await manager.run()
+  verify=true
+  const checking=manager.review('item')
+  await started
+  await manager.remove('item')
+  release(response(manifest))
+  await assert.rejects(checking)
+  assert.equal(manager.list().length,0)
+  assert.equal(disk.files.size,0)
+})

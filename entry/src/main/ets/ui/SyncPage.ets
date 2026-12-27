@@ -2,7 +2,7 @@ import { Book, Point } from '../core/Models';
 import { ApiError, explain, safeId } from '../core/Site';
 import { allPages } from '../core/Library';
 import { Branch, Conflict, Receipt } from '../core/Sync';
-import { dirty, Note } from '../core/Notes';
+import { Note } from '../core/Notes';
 import { BookClock, clock } from '../core/Timeline';
 import { readClock, stamp } from '../core/History';
 import { Books } from '../model/Books';
@@ -64,22 +64,22 @@ export struct SyncPage {
   local(): void {
     const journal = r.journal;
     if (!journal || r.books !== this.data) return;
-    const branches = journal.branches().sort((a: Branch, b: Branch) => (b.touched ?? 0) - (a.touched ?? 0));
+    const branches = journal.working();
     const pending: RecordSummary[] = [];
     const receipts: RecordSummary[] = [];
     for (const b of branches) {
       const title = b.title ?? journal.recent(b.session.item_id)?.book.title ?? '收听记录';
       if (b.unsent || b.needsClose || b.frozen || b.conflict) pending.push({ title: title, branch: b });
-      if (receipts.length < 20) {
-        const receipt = journal.receipt(b.session.branch_id);
-        if (receipt) receipts.push({ title: title, branch: b, receipt: receipt });
-      }
+    }
+    for (const receipt of journal.receipts()) {
+      const b = journal.branch(receipt.branch_id);
+      if (b) receipts.push({ title: b.title ?? '收听记录', branch: b, receipt: receipt });
     }
     this.waiting = pending;
     this.receipts = receipts;
     this.last = r.sync?.lastSuccess ?? 0;
     this.message = r.sync?.message ?? '';
-    this.notes = this.data.notes.list().filter((n: Note) => dirty(n));
+    this.notes = this.data.notes.pending();
   }
 
   private async load(): Promise<void> {

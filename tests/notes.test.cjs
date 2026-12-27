@@ -96,3 +96,25 @@ test('bookmark conflict resolution checks both revisions and supports keeping bo
   const other=fixture(()=>{throw Error('unexpected')},'other')
   assert.equal(new Notes(other.client,db,services).list().length,0)
 })
+
+test('a new bookmark added during an in-flight flush is drained in the same pass', async()=>{
+  let release, start
+  const sending=new Promise(resolve=>{start=resolve})
+  const gate=new Promise(resolve=>{release=resolve})
+  const {client,requests}=fixture(async req=>{
+    const change=JSON.parse(req.body)
+    if(change.note==='第一条'){ start();await gate }
+    return response({...remote,bookmark_id:change.note==='第一条'?'note1':'note2', note:change.note})
+  })
+  const notes=new Notes(client,new MemoryStore(),services)
+  notes.edit(book,point,'第一条')
+  const first=notes.flush()
+  await sending
+  notes.edit(book,point,'第二条')
+  const second=notes.flush()
+  release()
+  await Promise.all([first,second])
+  assert.equal(requests.length,2)
+  assert.deepEqual(notes.pending(),[])
+  assert.equal(notes.list('walk').length,2)
+})

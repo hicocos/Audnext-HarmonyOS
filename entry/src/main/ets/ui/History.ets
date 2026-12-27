@@ -15,6 +15,8 @@ export struct HistoryPage {
   @Param @Require data: Books;
   @Local tab: number = 0;
   @Local books: Book[] = [];
+  @Local records: Resume[] = [];
+  @Local moreLocal: boolean = false;
   @Local busy: boolean = false;
   @Local error: string = '';
   @Local next: string = '';
@@ -33,7 +35,23 @@ export struct HistoryPage {
     this.error = '';
     this.books = [];
     if (tab < 2) this.load();
-    else this.data.history = r.journal!.history();
+    else {
+      this.records = [];
+      this.local();
+    }
+  }
+
+  @Monitor('data.history')
+  updated(): void {
+    if (this.tab === 2 && this.data === r.books) this.local();
+  }
+
+  private local(more: boolean = false): void {
+    const offset = more ? this.records.length : 0;
+    const page = more ? 48 : Math.max(48, this.records.length);
+    const values = r.journal?.history(page + 1, offset) ?? [];
+    this.moreLocal = values.length > page;
+    this.records = (more ? this.records : []).concat(values.slice(0, page));
   }
 
   private async load(): Promise<void> {
@@ -65,15 +83,18 @@ export struct HistoryPage {
         } })
         List({ scroller: this.scroller }) {
           if (this.tab === 2) {
-            if (!this.data.history.length) {
+            if (!this.records.length) {
               ListItem() { hint({ title: '此设备没有收听记录' }) }
             }
-            ForEach(this.data.history, (v: Resume) => {
+            ForEach(this.records, (v: Resume) => {
               ListItem() {
                 BookRow({ book: v.book, subtitle: stamp(v.at) + ' · ' + clock(v.position.book_ms) + (v.pending ? ' · 本机进度' : ''),
                   open: () => r.go('activity', v.book.item_id, v.book.title) })
               }
             }, (v: Resume) => v.book.item_id + '/' + v.at + '/' + v.pending)
+            if (this.moreLocal) {
+              ListItem() { link({ label: '加载更多', tap: () => this.local(true) }) }
+            }
           } else {
             ForEach(this.books, (book: Book) => {
               ListItem() { BookRow({ book: book, open: () => r.go('activity', book.item_id, book.title) }) }

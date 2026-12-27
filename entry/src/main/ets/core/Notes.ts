@@ -75,6 +75,7 @@ export class Notes {
   private system: Services;
   private sequence: Promise<void> = Promise.resolve();
   private flushing?: Promise<void>;
+  private requested = false;
   private stopped = false;
   onChange?: () => void;
 
@@ -98,9 +99,12 @@ export class Notes {
   }
 
   list(item?: string): Note[] {
-    return this.db.list<Note>(this.client.owner, 'notes')
-      .filter(n => !item || n.item.item_id === item)
+    return this.db.list<Note>(this.client.owner, 'notes', undefined, item)
       .sort((a, b) => b.updated - a.updated);
+  }
+
+  pending(): Note[] {
+    return this.db.ranked<Note>(this.client.owner, 'notes', 1).filter(n => dirty(n));
   }
 
   marks(item: string): Bookmark[] {
@@ -115,7 +119,8 @@ export class Notes {
   private store(note: Note): void {
     if (note.desired === null && !note.remote && !note.operation) {
       this.db.remove(this.client.owner, 'notes', note.local);
-    } else this.db.write(this.client.owner, 'notes', note.local, note);
+    } else this.db.write(this.client.owner, 'notes', note.local, note,
+      dirty(note) ? Math.max(1, note.updated) : 0, note.item.item_id);
   }
 
   edit(book: Book, position: Point, text: string | null, original?: Bookmark): string {
@@ -213,16 +218,22 @@ export class Notes {
   }
 
   flush(): Promise<void> {
-    if (this.flushing) return this.flushing;
+    if (this.flushing) {
+      this.requested = true;
+      return this.flushing;
+    }
     this.flushing = this.ordered(async () => {
-      const queue = this.list().filter(n => dirty(n) && !n.issue);
-      for (const row of queue) {
-        let current = this.get(row.local);
-        while (!this.stopped && current && dirty(current) && !current.issue) {
-          await this.push(current);
-          current = this.get(row.local);
+      do {
+        this.requested = false;
+        const queue = this.pending().filter(n => !n.issue);
+        for (const row of queue) {
+          let current = this.get(row.local);
+          while (!this.stopped && current && dirty(current) && !current.issue) {
+            await this.push(current);
+            current = this.get(row.local);
+          }
         }
-      }
+      } while (this.requested && !this.stopped);
     }).finally(() => { this.flushing = undefined; });
     return this.flushing;
   }

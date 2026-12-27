@@ -1,8 +1,9 @@
 /** All operations within a transaction run synchronously, never across a network await. */
 export interface Store {
   read<T>(owner: string, box: string, key: string): T | undefined;
-  list<T>(owner: string, box: string, limit?: number): T[];
-  write<T>(owner: string, box: string, key: string, value: T): void;
+  list<T>(owner: string, box: string, limit?: number, group?: string): T[];
+  ranked<T>(owner: string, box: string, minimum: number, limit?: number, offset?: number): T[];
+  write<T>(owner: string, box: string, key: string, value: T, priority?: number, group?: string): void;
   remove(owner: string, box: string, key: string): void;
   transaction(action: () => void): void;
 }

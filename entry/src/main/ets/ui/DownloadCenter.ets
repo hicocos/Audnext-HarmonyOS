@@ -56,7 +56,7 @@ struct TaskCard {
     const row = this.row;
     const bytes = humanBytes(row.bytes);
     if (row.status !== 'ready') return row.total ? bytes + ' / ' + humanBytes(row.total) : bytes;
-    const pending = r.books?.history.find(v => v.book.item_id === row.item.item_id)?.pending;
+    const pending = r.books?.unconfirmed.has(row.item.item_id);
     const branch = row.branch && r.journal?.branch(row.branch);
     return bytes + ' · ' + (!branch || Date.parse(branch.session.sync_deadline_at) <= this.now ?
       '仅本机' : pending ? '待同步' : '无需补传');

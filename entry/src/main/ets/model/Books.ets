@@ -7,7 +7,7 @@ import { collectionBody, collectionPath, discover, favorites, Inbox, isFavorite,
   allPages, catalog, missingEntries } from '../core/Library';
 import { ApiError, Client, explain, safeId } from '../core/Site';
 import { Store } from '../core/Store';
-import { Journal, Resume } from '../core/Sync';
+import { Branch, Journal, Resume } from '../core/Sync';
 import { Notes } from '../core/Notes';
 import { NativeServices } from '../platform/Database';
 import { randomId } from '../platform/Network';
@@ -27,6 +27,7 @@ export class Books {
   @Trace favoriteBooks: Book[] = [];
   @Trace collections: Collection[] = [];
   @Trace history: Resume[] = [];
+  @Trace unconfirmed: Map<string, Resume> = new Map();
   @Trace dailyGoal: number = 0;
   @Trace todayMs: number = 0;
   @Trace todayLocal: boolean = true;
@@ -75,7 +76,7 @@ export class Books {
     this.read = db.read<string>(client.owner, 'prefs', 'readAnnouncement') ?? '';
     this.journal = journal;
     this.dailyGoal = db.read<number>(client.owner, 'prefs', 'daily') ?? 0;
-    this.history = journal.history();
+    this.history = journal.history(48);
     this.library = db.read<string>(client.owner, 'prefs', 'library') ?? '';
   }
 
@@ -125,10 +126,24 @@ export class Books {
     return this.libraries.find((v: Library) => v.library_id === this.library)?.name ?? '全部书库';
   }
 
+  updateQueue(rows: Branch[]): void {
+    this.conflicts = rows.filter((row: Branch) => !!row.conflict).length;
+    const pending = new Map<string, Resume>();
+    for (const row of rows) {
+      if (!row.unsent && !row.conflict && !row.frozen) continue;
+      const item = row.session.item_id;
+      const latest = this.journal.recent(item);
+      if (latest?.pending && row.session.branch_id === latest.branch) pending.set(item, latest);
+    }
+    this.unconfirmed = pending;
+  }
+
   position(book: Book): number {
-    const pending = this.history.find((v: Resume) => v.book.item_id === book.item_id && v.pending &&
-      (!book.media_version_id || v.position.media_version_id === book.media_version_id));
-    return pending?.position.book_ms ?? book.card?.progress_ms ?? 0;
+    const saved = this.unconfirmed.get(book.item_id);
+    if (saved && (!book.media_version_id || saved.position.media_version_id === book.media_version_id)) {
+      return saved.position.book_ms;
+    }
+    return book.card?.progress_ms ?? 0;
   }
 
   async start(): Promise<void> {
@@ -155,7 +170,7 @@ export class Books {
   async refreshHome(): Promise<void> {
     const id = ++this.homeId;
     this.refreshToday(true);
-    this.history = this.journal.history();
+    this.history = this.journal.history(48);
     this.busy = true;
     this.error = '';
     const url = 'me/library-home' + params({ 'library_id': this.library, 'recent_limit': '12' });
