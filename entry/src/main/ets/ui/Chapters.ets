@@ -29,6 +29,7 @@ export struct Chapters {
   @Param marks: Bookmark[] = [];
   @Param inPlayer: boolean = false;
   @Event reveal: () => void = () => {};
+  @Local picked?: Chapter;
   @Local query: string = '';
   @Local searching: boolean = false;
   @Local reverse: boolean = false;
@@ -107,7 +108,8 @@ export struct Chapters {
   }
 
   private current(i: number): boolean {
-    return r.audio.book?.item_id === this.book.item_id && r.audio.playing && this.time.index(this.at) === i;
+    return r.audio.playing && r.audio.book?.item_id === this.book.item_id &&
+      r.audio.book?.media_version_id === this.time.data.media_version_id && this.time.index(this.at) === i;
   }
 
   @Builder
@@ -116,13 +118,14 @@ export struct Chapters {
       Row() {
         Text(this.count + ' 章').fontWeight(600).fontSize(14).fontColor(r.p.ink).maxLines(1).layoutWeight(1)
           .padding({ left: 7 })
-        action({ icon: $r('app.media.ic_search'), label: '搜索章节', color: r.p.ink, tap: () => {
+        action({ icon: $r('app.media.ic_search'), label: this.searching ? '退出章节搜索' : '搜索章节', color: r.p.ink, tap: () => {
           this.searching = !this.searching;
           this.grouped = false;
           if (this.searching) this.reveal();
           else { this.query = ''; this.filterRows(); }
         } })
-        action({ icon: this.reverse ? $r('app.media.ic_north') : $r('app.media.ic_south'), label: '切换章节顺序', color: r.p.ink,
+        action({ icon: this.reverse ? $r('app.media.ic_north') : $r('app.media.ic_south'),
+          label: this.reverse ? '改为正序' : '改为倒序', color: r.p.ink,
           tap: () => {
             this.reverse = !this.reverse;
             this.filterRows();
@@ -130,7 +133,7 @@ export struct Chapters {
           } })
         if (this.markers.size) {
           action({ icon: this.onlyMarked ? $r('app.media.ic_bookmark_filled') : $r('app.media.ic_bookmark'),
-            label: '只看有书签的章节', color: this.onlyMarked ? r.p.primary : r.p.ink, tap: () => {
+            label: this.onlyMarked ? '显示全部章节' : '仅看有书签的章节', color: this.onlyMarked ? r.p.primary : r.p.ink, tap: () => {
               this.onlyMarked = !this.onlyMarked;
               this.filterRows();
             }, size: 20 })
@@ -164,6 +167,86 @@ export struct Chapters {
       r.p.clear ? alpha(r.p.surface, 0.43) : r.p.light))
   }
 
+  @Monitor('time')
+  closeOptions(): void { this.picked = undefined; }
+
+  @Computed
+  get points(): Bookmark[] {
+    const chapter = this.picked;
+    if (!chapter) return [];
+    return this.marks.filter((mark: Bookmark) => mark.position.media_version_id === this.time.data.media_version_id &&
+      mark.position.book_ms >= chapter.start_ms && mark.position.book_ms < chapter.end_ms);
+  }
+
+  private addNote(edit: boolean): void {
+    const chapter = this.picked;
+    if (!chapter) return;
+    this.picked = undefined;
+    r.mark(this.book, this.time.point(chapter.start_ms));
+    if (!edit) r.run(() => r.saveMark(''));
+  }
+
+  private loop(): void {
+    const chapter = this.picked;
+    const player = r.player;
+    if (!player || !chapter || !this.inPlayer || r.audio.loading || r.audio.error || r.audio.message === '已听完' ||
+      r.audio.book?.item_id !== this.book.item_id || r.audio.book?.media_version_id !== this.time.data.media_version_id) {
+      r.message('当前音频不可用，请重试');
+      return;
+    }
+    player.repeat(chapter.start_ms, chapter.end_ms);
+    this.picked = undefined;
+    r.panel = '';
+    player.seek(chapter.start_ms);
+    player.play();
+  }
+
+  private playPoint(mark: Bookmark): void {
+    this.picked = undefined;
+    if (!this.inPlayer) {
+      r.play(this.book, mark.position.book_ms);
+      return;
+    }
+    if (r.audio.book?.item_id !== this.book.item_id || r.audio.book?.media_version_id !== mark.position.media_version_id) {
+      r.message('音频版本已变化，请重新打开目录');
+      return;
+    }
+    r.panel = '';
+    r.player?.seek(mark.position.book_ms);
+  }
+
+  @Builder
+  chapterActions() {
+    if (this.picked) {
+      Scroll() {
+        Column() {
+          Text(this.picked.title || '章节操作').fontSize(20).fontColor(r.p.ink).fontWeight(600)
+            .maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis }).width('100%')
+          Text(clock(this.picked.start_ms) + ' – ' + clock(this.picked.end_ms)).fontColor(r.p.muted).fontSize(14)
+            .width('100%').margin({ top: 6, bottom: 12 })
+          navRow({ icon: $r('app.media.ic_bookmark_add'), name: '在章首加书签', tap: () => this.addNote(false) })
+          navRow({ icon: $r('app.media.ic_edit_note'), name: '写本章笔记', tap: () => this.addNote(true) })
+          if (this.inPlayer && this.picked.end_ms - this.picked.start_ms >= 2000) {
+            navRow({ icon: $r('app.media.ic_repeat'), name: '循环本章', tap: () => this.loop() })
+            Text('将从章首开始，取消按章节定时').fontSize(13).fontColor(r.p.muted).margin({ left: 14, bottom: 6 })
+          }
+          if (this.points.length) {
+            Text('本章书签').fontSize(16).fontColor(r.p.ink).fontWeight(600).margin({ top: 14, bottom: 4 })
+            ForEach(this.points, (mark: Bookmark) => {
+              Row({ space: 10 }) {
+                glyph({ icon: $r('app.media.ic_play_arrow'), color: r.p.primary, size: 22 })
+                Text(mark.note).fontColor(r.p.ink).fontSize(15).maxLines(3).textOverflow({ overflow: TextOverflow.Ellipsis })
+                  .layoutWeight(1)
+                Text(clock(mark.position.book_ms)).fontSize(13).fontColor(r.p.muted)
+              }.width('100%').constraintSize({ minHeight: 54 }).padding(10).accessibilityGroup(true)
+                .onClick(() => this.playPoint(mark))
+            }, (mark: Bookmark) => mark.bookmark_id + '/' + mark.revision)
+          }
+        }.width('100%').padding({ left: 21, right: 21, top: 16, bottom: r.bottom + 20 }).alignItems(HorizontalAlign.Start)
+      }.width('100%').constraintSize({ maxHeight: Math.max(140, r.height * 0.7) })
+    }
+  }
+
   @Builder
   line(chapter: Chapter, index: number) {
     Column() {
@@ -192,7 +275,7 @@ export struct Chapters {
       }
     }.alignItems(HorizontalAlign.Start).width('100%').accessibilityGroup(true)
       .gesture(GestureGroup(GestureMode.Exclusive,
-        LongPressGesture().onAction(() => r.mark(this.book, this.time.point(chapter.start_ms))),
+        LongPressGesture().onAction(() => { this.picked = chapter; }),
         TapGesture().onAction(() => r.play(this.book, chapter.start_ms, true))
       ))
   }
@@ -240,5 +323,9 @@ export struct Chapters {
         hint({ title: '没有匹配的章节' })
       }
     }.width('100%').height('100%')
+      .bindSheet(!!this.picked, this.chapterActions(), {
+        height: SheetSize.FIT_CONTENT, dragBar: true, showClose: true, backgroundColor: r.p.surface,
+        onDisappear: () => { this.picked = undefined; }
+      })
   }
 }
