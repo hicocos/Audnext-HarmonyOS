@@ -1,3 +1,4 @@
+import { GlassPattern } from './GlassPattern';
 import { Preferences } from '../core/Preferences';
 
 import { adaptiveColor } from '../core/Colors';
@@ -56,6 +57,7 @@ export class Palette {
   static animateIcons = true;
   dark: boolean;
   glass: boolean;
+  background: number;
   clear: boolean;
   move: boolean;
   ink: string;
@@ -80,6 +82,7 @@ export class Palette {
     this.night = bed || (dark && p.black);
     this.dark = dark;
     this.glass = p.liquid;
+    this.background = p.background;
     this.clear = p.liquid && !p.solid;
     this.move = !p.reduce;
     this.ink = bed ? '#DFD4C9' : dark ? '#E5F2EC' : '#162D28';
@@ -155,6 +158,7 @@ export struct Backdrop {
   @Param p: Palette = new Palette();
   @Param wash: number = 0;
   @Param login: boolean = false;
+  @Param active: boolean = true;
   @Local span: number = 0;
   @Local depth: number = 0;
 
@@ -180,6 +184,12 @@ export struct Backdrop {
             .position({ x: (this.span - this.paintingWidth) * (this.wide ? 0.28 : 0.5),
               y: this.wide ? (this.depth - this.paintingHeight) * 0.41 : 0 })
           if (this.p.dark) { Column().width('100%').height('100%').backgroundColor('#5504172C') }
+        } else if (this.p.background === 0 || this.p.background === 1) {
+          // Keep scroll state on background pages, but allocate a pattern
+          // canvas only for the visible route.
+          if (this.active) {
+            GlassPattern({ dots: this.p.background === 1, dark: this.p.dark, moving: this.p.move, accent: this.p.primary })
+          }
         } else {
           Image(this.p.dark ? this.wide ? $r('app.media.tide_night_wide') : $r('app.media.tide_night') :
             this.wide ? $r('app.media.tide_day_wide') : $r('app.media.tide_day'))

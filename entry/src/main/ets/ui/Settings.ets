@@ -42,6 +42,12 @@ export function appearanceOptions() {
     material({ glass: false, selected: !r.prefs.liquid })
   }.width('100%').padding({ top: 9, bottom: 9 })
   if (r.prefs.liquid) {
+    if (!r.prefs.solid) {
+      Text('背景').fontColor(r.p.ink).fontWeight(600).fontSize(16).width('100%').padding({ top: 5, bottom: 8 })
+      Segments({ labels: ['网格', '点阵', '波纹'], index: r.prefs.background,
+        choose: (i: number) => r.settings(p => { p.background = i; }) })
+      Row().height(7)
+    }
     switchRow({ title: '降低透明度', note: '使用实色背景，提高文字对比度',
       checked: r.prefs.solid, toggle: (v: boolean) => r.settings(p => { p.solid = v; }) })
     switchRow({ title: '减弱动效', note: '关闭玻璃的弹性和跟手高光',

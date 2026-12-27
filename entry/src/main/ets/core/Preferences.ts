@@ -5,6 +5,7 @@ export class Preferences {
   homeActions?: string[];
   sidePlayer: boolean = true;
   liquid: boolean = true;
+  background: number = 2;
   mode: number = 0;
   accent: number = 0;
   black: boolean = false;
@@ -47,6 +48,7 @@ const BOX = 'settings';
 function shared(target: Preferences, device: Preferences): Preferences {
   target.liquid = device.liquid;
   target.solid = device.solid;
+  target.background = device.background;
   target.reduce = device.reduce;
   target.soundLight = device.soundLight;
   target.updates = device.updates;
@@ -55,6 +57,7 @@ function shared(target: Preferences, device: Preferences): Preferences {
 
 function complete(stored?: Preferences): Preferences {
   const prefs = Object.assign(new Preferences(), stored ?? {});
+  if (![0, 1, 2].includes(prefs.background)) prefs.background = 2;
   if (prefs.homeActions) prefs.homeActions = prefs.homeActions.filter(v => v !== 'queue');
   return prefs;
 }

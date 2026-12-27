@@ -1,3 +1,4 @@
+import { patternTouch } from '../ui/GlassPattern';
 import { LocalConsent } from '../ui/LocalConsent';
 import { downloadDialogs } from '../ui/DownloadCenter';
 import { NoteEditor } from '../ui/Bookmarks';
@@ -23,13 +24,15 @@ import { ConfirmSheet, ReaderSheet, option } from '../ui/Drawer';
 @Entry
 @ComponentV2
 struct Index {
+  onPageHide(): void { patternTouch.clear(); }
+
   onBackPress(): boolean {
     return r.back();
   }
 
   build() {
     Stack({ alignContent: Alignment.Bottom }) {
-      Backdrop({ p: r.p, login: !r.profile })
+      Backdrop({ p: r.p, login: !r.profile, active: !r.routes.length && !r.expanded })
       Row() {
         Stack({ alignContent: Alignment.Bottom }) {
           if (r.profile && r.books) {
@@ -112,6 +115,12 @@ struct Index {
           .hitTestBehavior(HitTestMode.None)
       }
     }.width('100%').height('100%')
+      .onTouch((event: TouchEvent) => {
+        if (r.p.background === 2 && !patternTouch.down) return;
+        const palette = r.expanded ? r.pp : r.p;
+        patternTouch.move(event, !!r.profile && !r.panel && palette.clear && !palette.night &&
+          palette.move && palette.background !== 2);
+      })
       .onAreaChange((_old: Area, area: Area) => {
         r.width = Number(area.width);
         r.height = Number(area.height);

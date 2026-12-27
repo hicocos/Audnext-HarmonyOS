@@ -26,7 +26,7 @@ export struct RoutePage {
   build() {
     Stack() {
       Column().width("100%").height("100%").hitTestBehavior(HitTestMode.Block)
-      Backdrop({ p: r.p })
+      Backdrop({ p: r.p, active: !r.expanded && r.routes[r.routes.length - 1]?.key === this.route.key })
       Column() {
         if ((this.route.name === 'find' || this.route.name === 'entity') && r.books) {
           FindPage({ data: r.books, route: this.route })

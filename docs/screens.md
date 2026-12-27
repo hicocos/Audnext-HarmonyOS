@@ -36,13 +36,17 @@
 
 ## 外观与更新
 
-| 外观 | 深色首页 | 深色播放器 |
+液态玻璃默认使用波纹。在「我的 → 应用设置 → 外观」或登录页右上角可选择网格、点阵或波纹。降低透明度后停用背景，减弱动效会关掉触点折射。
+
+| 点阵和外观设置 | 玻璃网格 | 深色波纹 |
 | --- | --- | --- |
-| ![玻璃预览和声音光效](screenshots/settings.jpg) | ![深色续听横幅](screenshots/home-dark.jpg) | ![暗色播放器](screenshots/player-dark.jpg) |
+| ![点阵背景与预览](screenshots/settings.jpg) | ![网格首页](screenshots/grid.jpg) | ![波纹首页](screenshots/home-dark.jpg) |
+
+| 深色播放器 | 离线更新日志 |
+| --- | --- |
+| <img src="screenshots/player-dark.jpg" width="324" alt="深色播放器"> | <img src="screenshots/changelog.jpg" width="324" alt="离线更新日志"> |
 
 「关于 Audnext → 更新日志」可离线查看本客户端的历次版本。点版本标题可打开对应的 GitHub 发行页。
-
-<p align="center"><img src="screenshots/changelog.jpg" width="34%" alt="离线更新日志"></p>
 
 ## 宽屏
 
