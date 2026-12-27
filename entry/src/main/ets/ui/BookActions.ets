@@ -1,3 +1,4 @@
+import { Completion as CompletionState } from '../core/Sync';
 import { pasteboard } from '@kit.BasicServicesKit';
 import { uniformTypeDescriptor } from '@kit.ArkData';
 import { systemShare } from '@kit.ShareKit';
@@ -10,7 +11,7 @@ import { r } from '../model/Reader';
 import { active, bookPosition, navRow, section, switchRow } from './Common';
 import { Cover } from './Cover';
 import { ConfirmSheet, ReaderSheet } from './Drawer';
-import { action, caption, pill } from './Theme';
+import { action, caption, Glass, glyph, pill } from './Theme';
 
 @ComponentV2
 struct ShareBook {
@@ -156,10 +157,121 @@ interface Completion {
 }
 
 @ComponentV2
+struct AlbumMenu {
+  @Param @Require book: Book;
+  @Local confirm?: CompletionState;
+  @Local busy: boolean = false;
+
+  @Computed
+  get completion(): CompletionState | undefined {
+    return r.books?.completions.get(this.book.item_id);
+  }
+
+  private async submit(): Promise<void> {
+    const choice = this.confirm;
+    const client = r.client;
+    if (this.busy || !choice || !client) return;
+    this.busy = true;
+    try {
+      await r.complete(this.book, !choice.completed, choice.revision);
+      if (client !== r.client) return;
+      r.message(choice.completed ? '已取消听完标记' : '已标记为听完');
+      if (r.panel === 'albumMenu' && r.editingBook?.item_id === this.book.item_id) r.panel = '';
+    } finally {
+      this.busy = false;
+      this.confirm = undefined;
+    }
+  }
+
+  @Builder
+  entry(icon: Resource, name: string, tap: () => void) {
+    Row({ space: 13 }) {
+      glyph({ icon: icon, color: r.p.ink, size: 21 })
+      Text(name).fontColor(r.p.ink).fontSize(16).layoutWeight(1)
+    }.width('100%').constraintSize({ minHeight: 49 }).padding({ left: 16, right: 12 })
+      .accessibilityGroup(true).onClick(tap)
+  }
+
+  build() {
+    if (this.confirm) {
+      ConfirmSheet({ title: this.confirm.completed ? '取消听完' : '标为听完', danger: false, label: '确定', busy: this.busy,
+        description: '更新《' + this.book.title + '》的完成状态，仍会保留收听历史。',
+        dismiss: () => { if (!this.busy) r.panel = ''; }, confirm: () => r.run(() => this.submit()) })
+    } else {
+      Stack({ alignContent: Alignment.TopEnd }) {
+        Row().width('100%').height('100%').backgroundColor('#16051517').onClick(() => { r.panel = ''; })
+        Column() {
+          this.entry($r('app.media.ic_share'), '分享书籍', () => { r.panel = 'share'; })
+          if (this.completion && r.connected) {
+            this.entry(this.completion.completed ? $r('app.media.ic_check_circle') : $r('app.media.ic_radio_button_unchecked'),
+              this.completion.completed ? '取消听完' : '标为听完', () => { this.confirm = this.completion; })
+          }
+          this.entry($r('app.media.ic_history'), '收听明细', () => r.go('activity', this.book.item_id, this.book.title))
+          this.entry($r('app.media.ic_feedback'), '反馈问题', () => r.go('feedback', this.book.item_id, this.book.title))
+        }.width(Math.min(232, r.width - 32)).padding({ top: 7, bottom: 7 }).margin({ top: r.top + 57, right: 14 })
+          .attributeModifier(new Glass(r.p, 18, r.p.surface))
+          .transition(TransitionEffect.OPACITY.animation({ duration: r.p.move ? 140 : 0 }))
+      }.width('100%').height('100%')
+    }
+  }
+}
+
+@ComponentV2
 struct AlbumArt {
   @Param @Require book: Book;
   @Local zoom: boolean = false;
   @Local magnify: number = 1;
+  @Local dx: number = 0;
+  @Local dy: number = 0;
+  private originalScale = 1;
+  private startX = 0;
+  private startY = 0;
+  private back = (): boolean => {
+    if (!this.zoom) return false;
+    this.closeZoom();
+    return true;
+  };
+
+  aboutToDisappear(): void {
+    if (r.sheetBack === this.back) r.sheetBack = undefined;
+  }
+
+  private openZoom(): void {
+    this.dx = 0;
+    this.dy = 0;
+    this.magnify = 1;
+    this.zoom = true;
+    r.sheetBack = this.back;
+  }
+
+  private closeZoom(): void {
+    this.zoom = false;
+    if (r.sheetBack === this.back) r.sheetBack = undefined;
+  }
+
+  private placeCover(value: number, x: number, y: number): void {
+    this.magnify = Math.max(1, Math.min(4, value));
+    const side = Math.min(r.width, r.height) * this.magnify;
+    const limitX = Math.max(0, (side - r.width) / 2);
+    const limitY = Math.max(0, (side - r.height) / 2);
+    this.dx = Math.max(-limitX, Math.min(x, limitX));
+    this.dy = Math.max(-limitY, Math.min(y, limitY));
+  }
+
+  private remember(): void {
+    this.startX = this.dx;
+    this.startY = this.dy;
+    this.originalScale = this.magnify;
+  }
+
+  private center(e: GestureEvent): void {
+    const scale = this.magnify > 1 ? 1 : 2.5;
+    const tap = e.fingerList[0];
+    const x = tap ? (r.width / 2 - tap.localX) * scale : 0;
+    const y = tap ? (r.height / 2 - tap.localY) * scale : 0;
+    this.getUIContext().animateTo({ duration: r.p.move ? 230 : 0, curve: Curve.EaseOut },
+      () => this.placeCover(scale, x, y));
+  }
 
   @Builder
   people(people: Person[], heading: string, kind: string) {
@@ -174,9 +286,13 @@ struct AlbumArt {
 
   build() {
     if (!this.zoom) {
-      ReaderSheet({ title: this.book.title }) {
-        Cover({ book: this.book, large: true, radius: 18 }).width(Math.min(r.width - 40, r.height * 0.41))
-          .aspectRatio(1).onClick(() => { this.zoom = true; })
+      ReaderSheet({ title: '专辑信息' }) {
+        Cover({ book: this.book, large: true, radius: 18, contain: true })
+          .width(Math.min(r.width - 40, this.book.cover?.url ? 360 : 240))
+          .height(Math.min(r.width - 40, r.height * 0.41, this.book.cover?.url ? 320 : 240))
+          .accessibilityText('查看完整封面').onClick(() => this.openZoom())
+        Text(this.book.title).fontWeight(700).fontSize(20).fontColor(r.p.ink).lineHeight(28)
+          .textAlign(TextAlign.Center).padding({ top: 16, bottom: 10 }).copyOption(CopyOptions.InApp)
         this.people(this.book.narrators ?? [], '演播', 'narrators')
         this.people(this.book.authors ?? [], '作者', 'authors')
         this.people(this.book.series ?? [], '系列', 'series')
@@ -184,15 +300,22 @@ struct AlbumArt {
     } else {
       Stack({ alignContent: Alignment.TopStart }) {
         Stack() {
-          Cover({ book: this.book, large: true, radius: 0 }).width(Math.min(r.width, r.height))
-            .aspectRatio(1).scale({ x: this.magnify, y: this.magnify })
-        }.width('100%').height('100%').backgroundColor('#000000')
-          .onClick(() => { this.zoom = false; })
-          .gesture(PinchGesture().onActionUpdate((v: GestureEvent) => {
-            this.magnify = Math.max(1, Math.min(3, v.scale));
-          }).onActionEnd(() => { this.magnify = 1; }))
+          Cover({ book: this.book, large: true, radius: 0, contain: true }).width(Math.min(r.width, r.height))
+            .aspectRatio(1).scale({ x: this.magnify, y: this.magnify }).translate({ x: this.dx, y: this.dy })
+        }.width('100%').height('100%').backgroundColor('#000000').clip(true)
+          .gesture(GestureGroup(GestureMode.Exclusive,
+            GestureGroup(GestureMode.Parallel,
+              PinchGesture().onActionStart(() => this.remember()).onActionUpdate((e: GestureEvent) => {
+                this.placeCover(this.originalScale * e.scale, this.startX * e.scale, this.startY * e.scale);
+              }),
+              PanGesture({ fingers: 1 }).onActionStart(() => this.remember()).onActionUpdate((e: GestureEvent) => {
+                this.placeCover(this.magnify, this.startX + e.offsetX, this.startY + e.offsetY);
+              })),
+            TapGesture({ count: 2 }).onAction((e: GestureEvent) => this.center(e)),
+            TapGesture().onAction(() => this.closeZoom())
+          ))
         Row() {
-          action({ icon: $r('app.media.ic_close'), label: '关闭大图', color: '#FFFFFF', tap: () => { this.zoom = false; } })
+          action({ icon: $r('app.media.ic_close'), label: '关闭大图', color: '#FFFFFF', tap: () => this.closeZoom() })
         }.margin({ left: 8, top: r.top + 6 })
       }.width('100%').height('100%')
     }
@@ -201,7 +324,9 @@ struct AlbumArt {
 
 @Builder
 export function bookDialog() {
-  if (r.panel === 'book' && r.editingBook) {
+  if (r.panel === 'albumMenu' && r.editingBook) {
+    AlbumMenu({ book: r.editingBook })
+  } else if (r.panel === 'book' && r.editingBook) {
     BookMenu({ original: r.editingBook })
   } else if (r.panel === 'art' && r.editingBook) {
     AlbumArt({ book: r.editingBook })

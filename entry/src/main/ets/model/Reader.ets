@@ -775,8 +775,10 @@ export class Reader {
     player.onFinished = (book: Book, branch: string, end: Point) => {
       if (client === this.client) journal.finished(book, branch, end);
     };
-    sync.onCompleted = () => {
-      if (client === this.client) this.run(() => books.refreshHome());
+    sync.onCompleted = state => {
+      if (client !== this.client || this.closing) return;
+      books.rememberCompletion(state);
+      this.run(() => books.refreshHome());
     };
     this.applyPlayback();
     this.updateDesktop();
@@ -1488,11 +1490,18 @@ export class Reader {
     }
   }
 
-  async complete(book: Book, finished: boolean): Promise<void> {
+  async complete(book: Book, finished: boolean, expected?: number): Promise<void> {
     const sync = this.sync;
-    if (!sync) return;
-    await sync.complete(book.item_id, finished, randomId());
-    if (this.sync === sync) await this.books?.refreshHome();
+    if (!sync || !this.connected) throw new Error('请联网后再更新听完标记');
+    try {
+      await sync.complete(book.item_id, finished, randomId(), expected);
+    } catch (e) {
+      if (sync === this.sync && e instanceof ApiError && e.status === 409) {
+        await this.books?.loadCompletion(book.item_id).catch(() => {});
+        throw new Error('听完标记已变化，请核对后重试');
+      }
+      throw e as Error;
+    }
   }
 }
 

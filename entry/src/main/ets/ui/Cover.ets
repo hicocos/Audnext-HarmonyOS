@@ -95,6 +95,7 @@ struct Illustration {
 export struct Cover {
   @Param @Require book: Book;
   @Param large: boolean = false;
+  @Param contain: boolean = false;
   @Param radius: number = 11;
   @Param lettering: boolean = true;
   @Event onInk: (color: string) => void = () => {};
@@ -133,11 +134,11 @@ export struct Cover {
   build() {
     Stack() {
       if (this.art) {
-        Image(this.art.pixels).width('100%').height('100%').objectFit(ImageFit.Cover).draggable(false)
+        Image(this.art.pixels).width('100%').height('100%').objectFit(this.contain ? ImageFit.Contain : ImageFit.Cover).draggable(false)
       } else {
         Illustration({ title: this.book.title, showTitle: this.lettering })
       }
-    }.width('100%').height('100%').backgroundColor(r.p.light)
+    }.width('100%').height('100%').backgroundColor(this.contain ? Color.Transparent : r.p.light)
       .borderRadius(this.radius).clip(true).accessibilityText(this.book.title)
   }
 }

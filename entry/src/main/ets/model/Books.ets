@@ -9,7 +9,7 @@ import { collectionBody, collectionPath, favorites, Inbox, isFavorite, libraries
   allPages, catalog, missingEntries } from '../core/Library';
 import { ApiError, Client, NetworkError, explain, safeId } from '../core/Site';
 import { Store } from '../core/Store';
-import { Branch, Journal, Resume } from '../core/Sync';
+import { Branch, Completion, Journal, Resume } from '../core/Sync';
 import { Notes } from '../core/Notes';
 import { continueBooks, offlineTitles, Orders, unavailable } from '../core/Orders';
 import { Downloads } from '../core/Downloads';
@@ -39,6 +39,7 @@ export class Books {
   @Trace usingCopies: boolean = false;
   @Trace denied: boolean = false;
   @Trace favoriteBooks: Book[] = [];
+  @Trace completions: Map<string, Completion> = new Map();
   @Trace collections: Collection[] = [];
   @Trace localLists: boolean = false;
   downloads?: Downloads;
@@ -160,6 +161,23 @@ export class Books {
   markAnnouncement(): void {
     this.read = this.announcement;
     this.db.write(this.api.owner, 'prefs', 'readAnnouncement', this.read);
+  }
+
+  rememberCompletion(state: Completion): void {
+    if (this.closed || !Number.isSafeInteger(state.revision) || state.revision < 0 ||
+      typeof state.completed !== 'boolean') return;
+    const prior = this.completions.get(state.item_id);
+    if (prior && state.revision <= prior.revision) return;
+    const next = new Map(this.completions);
+    if (next.size >= 150) next.delete(Array.from(next.keys())[0]);
+    next.set(state.item_id, state);
+    this.completions = next;
+  }
+
+  async loadCompletion(item: string): Promise<void> {
+    if (!this.online() || this.closed) return;
+    const state = await this.api.get<Completion>('items/' + safeId(item) + '/completion');
+    if (state.item_id === item) this.rememberCompletion(state);
   }
 
   get continued(): Book[] {

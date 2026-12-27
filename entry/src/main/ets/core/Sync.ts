@@ -94,7 +94,7 @@ export interface PendingFinish {
   issue?: string;
 }
 
-interface Completion {
+export interface Completion {
   item_id: string;
   completed: boolean;
   revision: number;
@@ -444,7 +444,7 @@ export class SyncEngine {
   private retryAt: number = 0;
   private stopped: boolean = false;
   private completions: Promise<void> = Promise.resolve();
-  onCompleted?: () => void;
+  onCompleted?: (state: Completion) => void;
   lastSuccess: number = 0;
   message: string = '';
   onChange?: () => void;
@@ -606,13 +606,18 @@ export class SyncEngine {
     return result;
   }
 
-  complete(item: string, finished: boolean, key: string): Promise<void> {
+  complete(item: string, finished: boolean, key: string, expected?: number): Promise<void> {
     return this.changeCompletion(async () => {
       const pending = this.journal.finish(item);
-      const state = await this.completion(item);
+      let state = await this.completion(item);
       if (this.stopped) return;
-      if (state.completed !== finished) await this.completion(item, finished, state.revision, key);
-      if (!this.stopped && pending) this.discardFinish(pending);
+      if (state.completed !== finished) {
+        if (expected !== undefined && expected !== state.revision) throw new ApiError(409, 'REVISION_MISMATCH');
+        state = await this.completion(item, finished, state.revision, key);
+      }
+      if (this.stopped) return;
+      if (pending) this.discardFinish(pending);
+      this.onCompleted?.(state);
     });
   }
 
@@ -644,7 +649,7 @@ export class SyncEngine {
           this.journal.clearFinish(row);
           continue;
         }
-        const state = await this.completion(row.item);
+        let state = await this.completion(row.item);
         if (!this.current(row)) continue;
         if (!state.completed) {
           if (row.revision === undefined) {
@@ -652,11 +657,11 @@ export class SyncEngine {
             this.journal.saveFinish(row);
           }
           if (row.revision !== state.revision) throw new ApiError(409, 'REVISION_MISMATCH');
-          await this.completion(row.item, true, row.revision, row.key);
+          state = await this.completion(row.item, true, row.revision, row.key);
           if (this.stopped) return;
         }
         this.journal.clearFinish(row);
-        this.onCompleted?.();
+        this.onCompleted?.(state);
       } catch (e) {
         if (!(e instanceof ApiError) || e.status >= 500 || [401, 408, 429].includes(e.status)) throw e;
         if (this.stopped || this.journal.finish(row.item)?.key !== row.key) continue;
