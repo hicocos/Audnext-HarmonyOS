@@ -68,6 +68,59 @@ async function checkpoint(ctx, pos) {
   return { ...base, session }
 }
 
+async function queuePlayback(ctx) {
+  const {client, book, site} = ctx
+  const {api, journal, sync, time} = stack(ctx)
+  let events, now = 0, count = 0
+  const output = {
+    now: () => now, formats: () => formats, buffered: () => true, speed() {},
+    async release() {}, async play() {}, async pause() {}, async seek() {},
+    async load(source, version, offset, speed, observer) {
+      await streamAudio(source,version,client)
+      events = observer
+      ++count
+    }
+  }
+  const player = new Player(api,sync,output,services,site)
+  const entries = time.data.tracks.map(track=>({
+    itemId: book.item_id, version: book.media_version_id, track: track.track_id, duration: track.duration_ms
+  }))
+  const path = 'items/' + book.item_id
+  const send = wire.send
+  try {
+    // Introduce a real overlapping close and sync. A new branch on this same album must wait
+    // for its own pending checkpoint before it reads the server's base revision.
+    wire.send = async function(spec) {
+      if (spec.method==='POST' && spec.url.endsWith('/sync/batches')) await services.wait(350)
+      return send.call(this,spec)
+    }
+    await player.playQueue(entries, 0, 'Queue')
+    assert.ok(player.snapshot.playing, player.snapshot.error)
+    await player.seek(entries[0].duration-1000)
+    now += 1000
+    events.time(entries[0].duration)
+    events.completed()
+    await player.settled()
+    assert.equal(player.snapshot.error, '')
+    assert.equal(player.snapshot.queueIndex, 1)
+    assert.equal(player.snapshot.position, entries[0].duration)
+    assert.equal(count, 2)
+    now += 4000
+    events.time(4000)
+    await player.pause()
+    await player.stop()
+    await sync.flush()
+    assert.equal(sync.message, '')
+    assert.equal(journal.pending(), 0, 'same-book queue created a progress conflict')
+    assert.equal((await client.get(path + '/progress')).position.book_ms, entries[0].duration+4000)
+    console.log('PASS online queue, delayed first sync, consecutive tracks without conflict')
+  } finally {
+    wire.send = send
+    await player.stop()
+    await sync.flush()
+  }
+}
+
 async function syncCases(ctx) {
   const { client, book } = ctx
   const path = 'items/' + book.item_id
@@ -251,6 +304,7 @@ async function run() {
   try {
     await library(ctx)
     await streaming(ctx)
+    await queuePlayback(ctx)
     await syncCases(ctx)
     await offline(ctx)
     await account(ctx)

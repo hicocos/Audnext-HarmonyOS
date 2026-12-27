@@ -1,12 +1,12 @@
 import { Cancellation } from './Cancel';
 import { rateAllowed } from './AudioSettings';
 import { Downloads, OfflineCopy } from './Downloads';
-import { Book, Chapter, MediaResource, Playback, Session, Site } from './Models';
+import { Book, Chapter, MediaResource, Playback, Progress, Session, Site } from './Models';
 import { ApiError, explain, NetworkError, safeId } from './Site';
 import { canPrefetch, Format, introTarget, MediaWindow, mediaWindow, PlaybackApi, SkipSettings, skipTarget, validSkip } from './Playback';
 import { Services } from './Store';
 import { Recorder, SyncEngine } from './Sync';
-import { BookClock, clamp } from './Timeline';
+import { BookClock, clamp, clock, samePoint } from './Timeline';
 
 export interface OutputEvents {
   time(offset: number): void;
@@ -50,6 +50,11 @@ export interface NowPlaying {
   soundIssue: string;
   timerAt: number;
   timerEnd: number;
+  timerItems: number;
+  queueIndex: number;
+  queueSize: number;
+  queueTitle: string;
+  singleTrack: boolean;
   repeatA: number;
   repeatB: number;
   repeatPass: number;
@@ -62,12 +67,16 @@ export function emptyPlayer(): NowPlaying {
   return {
     index: -1, total: 0, position: 0, duration: 0, speed: 1, playing: false, requested: false, loading: false,
     message: '', error: '', soundIssue: '', timerAt: 0, timerEnd: 0, repeatA: -1, repeatB: -1,
-    repeatPass: 0, repeatCount: 0, mode: '', localOnly: false
+    repeatPass: 0, repeatCount: 0, mode: '', localOnly: false, timerItems: 0, queueIndex: -1, queueSize: 0,
+    queueTitle: '', singleTrack: false
   };
 }
 
 export interface QueueItem {
   itemId: string;
+  title?: string;
+  album?: string;
+  duration?: number;
   source?: 'offline' | 'online';
   at?: number;
   track?: string;
@@ -102,6 +111,9 @@ export class Player {
   private site: Site;
   private now: NowPlaying = emptyPlayer();
   private active?: Active;
+  private displayed?: BookClock;
+  private idleSince?: number;
+  private refreshId = -1;
   private waiting?: Queued;
   private generation = 0;
   private signal = new Cancellation();
@@ -125,6 +137,8 @@ export class Player {
   private sequence: Promise<void> = Promise.resolve();
   private queue: QueueItem[] = [];
   private queueIndex = -1;
+  private queueTitle = '';
+  private queueStop = -1;
   private desired?: QueueItem;
   preference = 'auto';
   automatic = true;
@@ -152,8 +166,12 @@ export class Player {
     this.site = site;
   }
 
-  get clock(): BookClock | undefined { return this.active?.clock; }
-  get snapshot(): NowPlaying { return { ...this.now, requested: this.wants }; }
+  get clock(): BookClock | undefined { return this.active?.clock ?? this.displayed; }
+  get snapshot(): NowPlaying {
+    return { ...this.now, requested: this.wants, queueIndex: this.queueIndex, queueSize: this.queue.length,
+      singleTrack: !!this.desired?.track, queueTitle: this.queueTitle,
+      timerItems: this.queueStop >= 0 ? this.queueStop - this.queueIndex + 1 : 0 };
+  }
   get skip(): SkipSettings | undefined { return this.active?.skip; }
   get lineup(): QueueItem[] { return this.queue.slice(); }
 
@@ -162,13 +180,21 @@ export class Player {
   }
 
   private position(at: number): void {
-    const time = this.active?.clock;
+    const time = this.clock;
     if (!time) return;
+    this.displayed = time;
     this.now.position = clamp(Math.floor(at), 0, time.data.duration_ms);
     this.now.index = time.index(this.now.position);
     this.now.chapter = time.chapter(this.now.position);
     this.now.total = time.sections.length;
     this.now.duration = time.data.duration_ms;
+    const limit = this.active?.limit;
+    if (limit) {
+      const track = time.track(limit - 1);
+      this.now.chapter = { chapter_id: track.track_id, start_ms: track.offset_ms,
+        end_ms: limit, title: this.desired?.title || track.label || this.now.book?.title || '收藏音频' };
+    }
+    if (this.queueStop === this.queueIndex && this.queueStop >= 0) this.now.timerEnd = limit ?? this.now.duration;
   }
 
   private command(id: number, task: () => Promise<void>): Promise<void> {
@@ -215,9 +241,9 @@ export class Player {
 
   // Invalidate callbacks synchronously. The next command waits for the native decoder to be released,
   // but never for a server close. The durable journal owns that retry.
-  private retire(): void {
+  private retire(idle: boolean = false): void {
     this.supersede();
-    const retiring = this.detach().catch(() => this.onMessage?.('未能释放播放会话，下次启动时将重试'));
+    const retiring = this.detach(idle).catch(() => this.onMessage?.('未能释放播放会话，下次启动时将重试'));
     this.sequence = Promise.all([this.sequence, retiring]).then(() => {});
   }
 
@@ -227,8 +253,9 @@ export class Player {
     }
   }
 
-  private async detach(): Promise<void> {
-    this.finishInterval('stop');
+  private async detach(idle: boolean = false): Promise<void> {
+    // An idle timeout must not submit a stale stop after another device has already moved ahead.
+    if (!idle) this.finishInterval('stop');
     const old = this.active;
     this.active = undefined;
     this.waiting = undefined;
@@ -240,6 +267,7 @@ export class Player {
     this.movingTo = undefined;
     this.retuning = false;
     this.pausedSince = undefined;
+    this.idleSince = undefined;
     this.now.playing = false;
     await this.output.release();
     if (old) {
@@ -261,11 +289,11 @@ export class Player {
     this.wants = false;
     this.focusResume = false;
     this.desired = undefined;
-    this.queue = [];
-    this.queueIndex = -1;
+    this.clearQueue();
     return this.command(id, async () => {
       const speed = this.chosenRate;
       await this.detach();
+      this.displayed = undefined;
       this.now = emptyPlayer();
       this.now.speed = speed;
       this.adjustGain();
@@ -274,16 +302,37 @@ export class Player {
   }
 
   open(itemId: string, at?: number, start: boolean = true, source?: 'offline' | 'online', version?: string): Promise<void> {
-    this.queue = [];
-    this.queueIndex = -1;
+    this.clearQueue();
     return this.openEntry({ itemId, at, source, version }, start);
   }
 
-  playQueue(items: QueueItem[], index: number = 0): Promise<void> {
+  private clearQueue(): void {
+    if (this.queueStop >= 0) this.now.timerEnd = 0;
+    this.queue = [];
+    this.queueTitle = '';
+    this.queueIndex = -1;
+    this.queueStop = -1;
+  }
+
+  playQueue(items: QueueItem[], index: number = 0, title: string = '收藏连播'): Promise<void> {
     if (!items[index]) return Promise.resolve();
+    this.clearQueue();
     this.queue = items.slice();
+    this.queueTitle = title;
+    return this.selectQueue(index);
+  }
+
+  selectQueue(index: number): Promise<void> {
+    if (!this.queue[index]) return Promise.resolve();
+    if (this.queueStop >= 0 && index > this.queueStop) this.sleep(0);
     this.queueIndex = index;
-    return this.openEntry(items[index], true);
+    return this.openEntry(this.queue[index], true);
+  }
+
+  switchSource(source: 'offline' | 'online'): Promise<void> {
+    if (!this.desired || !this.now.book) return Promise.resolve();
+    const entry = { ...this.desired, at: this.now.position, source, version: this.now.book.media_version_id };
+    return this.openEntry(entry, this.wants || !!this.now.error);
   }
 
   private openEntry(entry: QueueItem, start: boolean): Promise<void> {
@@ -298,6 +347,7 @@ export class Player {
     return this.command(id, async () => {
       await this.detach();
       if (id !== this.generation) return;
+      this.displayed = undefined;
       const speed = this.speedFor?.(entry.itemId) ?? this.chosenRate;
       this.chosenRate = rateAllowed(speed) ? speed : 1;
       const timer = this.now.timerAt;
@@ -338,7 +388,11 @@ export class Player {
       this.emit();
       const track = entry.track ? book.timeline?.tracks.find(t => t.track_id === entry.track) : undefined;
       if (entry.track && (!track || entry.version !== book.media_version_id)) throw new Error('单集版本已变化，请重新选择');
-      const previous = this.sync.journal.recent(entry.itemId);
+      const previous = await this.sync.beforeOpen(entry.itemId, this.signal);
+      if (id !== this.generation) return;
+      if (this.sync.journal.working().some(row => row.session.item_id === entry.itemId && !!row.conflict)) {
+        throw new Error('这本书有不同的续听进度，请到「我的 → 进度同步」选择位置');
+      }
       let at = entry.at ?? track?.offset_ms;
       if (at === undefined && previous?.pending && previous.position.media_version_id === book.media_version_id) {
         at = previous.position.book_ms;
@@ -507,7 +561,10 @@ export class Player {
     this.now.loading = false;
     this.now.error = '';
     if (this.wants && this.requestedSeek === undefined) await this.resumeReady(active);
-    else this.emit();
+    else {
+      if (!this.wants) this.idleSince = this.output.now();
+      this.emit();
+    }
   }
 
   private mayTranscode(active: Active, error: Error): boolean {
@@ -602,7 +659,7 @@ export class Player {
     if (this.now.error || (!this.ready && !this.now.loading)) {
       if (!this.desired) return Promise.resolve();
       if (this.now.message === '已听完') {
-        if (this.queue.length) return this.playQueue(this.queue, (this.queueIndex + 1) % this.queue.length);
+        if (this.queue.length) return this.selectQueue((this.queueIndex + 1) % this.queue.length);
         return this.openEntry({ ...this.desired, at: 0 }, true);
       }
       return this.openEntry(this.desired, true);
@@ -610,6 +667,7 @@ export class Player {
     const rewind = this.pausedSince !== undefined && !this.wants && this.rewindSeconds > 0 &&
       this.output.now() - this.pausedSince >= 30000;
     this.pausedSince = undefined;
+    this.idleSince = undefined;
     this.wants = true;
     if (this.now.loading && !this.ready) return this.sequence;
     const id = this.generation;
@@ -640,6 +698,7 @@ export class Player {
 
   pause(): Promise<void> {
     if (this.wants && this.ready && this.now.playing) this.pausedSince = this.output.now();
+    if (this.ready) this.idleSince = this.output.now();
     this.wants = false;
     this.focusResume = false;
     if (!this.ready && this.now.loading) {
@@ -708,10 +767,13 @@ export class Player {
     if (!Number.isInteger(minutes) || !Number.isInteger(chapters) || minutes < 0 || chapters < 0) return;
     this.now.timerAt = minutes > 0 ? Date.now() + Math.min(minutes, 360) * 60000 : 0;
     this.now.timerEnd = 0;
+    this.queueStop = -1;
     if (chapters > 0 && !minutes && this.clock) {
       if (this.now.repeatA >= 0) this.repeat();
-      this.now.timerEnd = Math.min(this.active?.limit ?? this.now.duration,
-        this.clock.endAfter(this.now.position, Math.min(99, chapters)));
+      if (this.active?.limit && this.queueIndex >= 0) {
+        this.queueStop = Math.min(this.queue.length - 1, this.queueIndex + Math.min(99, chapters) - 1);
+        if (this.queueIndex === this.queueStop) this.now.timerEnd = this.active.limit;
+      } else this.now.timerEnd = this.clock.endAfter(this.now.position, Math.min(99, chapters));
     }
     this.adjustGain();
     this.emit();
@@ -720,6 +782,9 @@ export class Player {
   extendTimer(minutes: number): void {
     if (this.now.timerAt && Number.isInteger(minutes) && minutes > 0) {
       this.now.timerAt += minutes * 60000;
+    } else if (this.queueStop >= 0 && this.queueStop < this.queue.length - 1) {
+      this.queueStop++;
+      this.now.timerEnd = 0;
     } else if (this.now.timerEnd && this.clock && this.now.timerEnd < this.now.duration) {
       this.now.timerEnd = Math.min(this.active?.limit ?? this.now.duration, this.clock.endAfter(this.now.timerEnd, 1));
     }
@@ -761,19 +826,24 @@ export class Player {
 
   jump(forward: boolean): Promise<void> {
     const at = this.requestedSeek ?? this.movingTo ?? this.now.position;
-    return this.seek(at + 1000 * (forward ? this.forwardSeconds : -this.backSeconds));
+    const target = at + 1000 * (forward ? this.forwardSeconds : -this.backSeconds);
+    const limit = this.active?.limit;
+    return this.seek(limit ? clamp(target, this.active!.clock.track(limit - 1).offset_ms, limit - 1) : target);
   }
 
   chapter(next: boolean): Promise<void> {
+    if (this.desired?.track && this.queueIndex >= 0) {
+      const index = this.queueIndex + (next ? 1 : -1);
+      if (this.queue[index]) return this.selectQueue(index);
+      this.onMessage?.(next ? '已是最后一条' : '已是第一条');
+      return Promise.resolve();
+    }
     if (!this.clock) return Promise.resolve();
     const at = next ? this.clock.next(this.now.position) : this.clock.previous(this.now.position);
     if (at === undefined || (next && this.active?.limit && at >= this.active.limit)) {
-      if (next && this.queue[this.queueIndex + 1]) return this.playQueue(this.queue, this.queueIndex + 1);
+      if (next && this.queue[this.queueIndex + 1]) return this.selectQueue(this.queueIndex + 1);
       this.onMessage?.('已是最后一章');
       return Promise.resolve();
-    }
-    if (!next && this.active?.limit && this.queueIndex > 0 && at < this.clock.track(this.now.position).offset_ms) {
-      return this.playQueue(this.queue, this.queueIndex - 1);
     }
     return this.seek(at);
   }
@@ -783,6 +853,7 @@ export class Player {
     if (!Number.isFinite(request) || !this.now.duration) return Promise.resolve();
     const at = clamp(Math.floor(request), 0, this.now.duration - 1);
     this.pausedSince = undefined;
+    if (!this.wants) this.idleSince = this.output.now();
     if (!active) {
       if (this.desired && this.now.message === '已暂停') {
         return this.openEntry({ ...this.desired, at }, false);
@@ -816,8 +887,8 @@ export class Player {
     if (this.now.repeatB >= 0 && (at < this.now.repeatA || at >= this.now.repeatB)) this.repeat();
     if (active.limit && (at >= active.limit || at < active.clock.track(active.limit - 1).offset_ms)) {
       active.limit = undefined;
-      this.queue = [];
-      this.queueIndex = -1;
+      this.clearQueue();
+      this.desired = { itemId: active.book.item_id, source: this.desired?.source, version: active.session.media_version_id };
     }
     const window = active.window;
     if (this.ready && window && !this.waiting && this.output.nativeSeek?.() !== false &&
@@ -977,7 +1048,7 @@ export class Player {
       if (!active.limit) this.onFinished?.(active.book);
       const next = this.queue[this.queueIndex + 1];
       if (next && this.wants && this.automatic) {
-        this.openEntry(this.queue[++this.queueIndex], true);
+        this.selectQueue(this.queueIndex + 1);
         return;
       }
       this.wants = false;
@@ -990,6 +1061,50 @@ export class Player {
     }
     this.emit();
     this.flush();
+  }
+
+  private idle(active: Active): void {
+    const entry = this.desired;
+    if (!entry || active.copy || this.seeking || this.wants || !this.ready) return;
+    const keep = this.queueIndex >= 0 || this.pausedSince === undefined || this.now.repeatA >= 0 || this.now.timerEnd > 0;
+    this.desired = { ...entry, at: keep ? this.now.position : undefined };
+    this.focusResume = false;
+    this.retire(true);
+    this.now.message = '已暂停';
+    this.now.loading = false;
+    this.emit();
+    const id = this.generation;
+    this.sequence.then(() => {
+      if (id === this.generation) this.refreshPaused();
+    });
+  }
+
+  async refreshPaused(): Promise<void> {
+    const id = this.generation;
+    const entry = this.desired;
+    const display = this.displayed;
+    if (!entry || !display || entry.at !== undefined || this.active || this.wants ||
+      this.now.message !== '已暂停' || this.refreshId === id || !this.sync.online()) return;
+    this.refreshId = id;
+    try {
+      const journal = this.sync.journal;
+      if (journal.recent(entry.itemId)?.pending) await this.sync.flush();
+      if (id !== this.generation || journal.recent(entry.itemId)?.pending ||
+        journal.working().some(b => b.session.item_id === entry.itemId && !!b.conflict)) return;
+      const version = journal.revision;
+      const result = await this.api.client.get<Progress>('items/' + safeId(entry.itemId) + '/progress', this.signal);
+      const point = result.position;
+      if (!point || id !== this.generation || journal.revision !== version || this.active || this.wants ||
+        this.desired !== entry || (result.item_id && result.item_id !== entry.itemId) ||
+        !samePoint(point, display.point(point.book_ms)) || point.book_ms === this.now.position) return;
+      this.position(point.book_ms);
+      this.emit();
+      this.onMessage?.('续听位置已同步到 ' + clock(point.book_ms));
+    } catch {
+      // A failed background refresh never clears a known local position.
+    } finally {
+      if (this.refreshId === id) this.refreshId = -1;
+    }
   }
 
   // Called by the ability's clock while the UI is hidden as well as while it is visible.
@@ -1005,6 +1120,10 @@ export class Player {
     this.adjustGain();
     const active = this.active;
     if (!active) return;
+    if (this.idleSince !== undefined && !this.wants && this.output.now() - this.idleSince >= 300000) {
+      this.idle(active);
+      if (!this.active) return;
+    }
     if (this.output.now() >= this.nextFlush) this.flush();
     if (active.copy) {
       if (this.ready && !this.downloads?.usable(active.book.item_id, active.session.media_version_id)) {

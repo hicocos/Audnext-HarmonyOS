@@ -50,11 +50,15 @@ export struct AudioFavorites {
   }
 
   private playFrom(index: number): void {
-    const queue: QueueItem[] = this.tracks.slice(index).filter((t: TrackFavorite) =>
-      t.playable && t.media_version_id === t.item.media_version_id).map((t: TrackFavorite): QueueItem => {
-      return { itemId: t.item.item_id, track: t.track.track_id, version: t.media_version_id };
+    const queue: QueueItem[] = [];
+    let current = 0;
+    this.tracks.forEach((t: TrackFavorite, i: number) => {
+      if (!t.playable || t.media_version_id !== t.item.media_version_id) return;
+      if (i < index) current++;
+      queue.push({ itemId: t.item.item_id, track: t.track.track_id, version: t.media_version_id,
+        title: t.track.label || '第 ' + (t.track.ordinal ?? i + 1) + ' 集', album: t.item.title, duration: t.track.duration_ms });
     });
-    if (queue.length) r.playQueue(queue, 0);
+    if (current < queue.length) r.playQueue(queue, current);
     else r.message('已收藏的音频暂时无法播放');
   }
 

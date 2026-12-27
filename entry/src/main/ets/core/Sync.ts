@@ -2,6 +2,7 @@ import { Book, Point, Progress, Session } from './Models';
 import { ApiError, Client, explain, NetworkError, parse, safeId } from './Site';
 import { BookClock, clamp } from './Timeline';
 import { DailyBook, Heard, splitDays } from './History';
+import { Cancellation } from './Cancel';
 import { Services, Store } from './Store';
 
 export interface EventPoint {
@@ -402,6 +403,24 @@ export class SyncEngine {
     return this.running !== undefined;
   }
 
+  // Opening a second session before the preceding checkpoint is accepted creates a stale
+  // base revision on the same device. Bound the wait so an unavailable site cannot hang playback.
+  async beforeOpen(item: string, signal?: Cancellation): Promise<Resume | undefined> {
+    signal?.check();
+    const previous = this.journal.recent(item);
+    if (!previous?.pending || !this.online()) return previous;
+    let timer = -1;
+    const timeout = new Promise<void>(resolve => { timer = setTimeout(resolve, 4000); });
+    try {
+      const settled = Promise.race([this.flush().catch(() => {}), timeout]);
+      await (signal ? signal.watch(settled) : settled);
+    } finally {
+      clearTimeout(timer);
+    }
+    signal?.check();
+    return this.journal.recent(item);
+  }
+
   async flush(): Promise<void> {
     if (!this.online()) {
       this.message = "网络未连接，记录保留在本机";
@@ -525,6 +544,7 @@ export class Recorder {
   private id: string;
   private last: number;
   private since?: number;
+  private used = false;
 
   constructor(journal: Journal, book: Book, timeline: BookClock, session: Session) {
     this.journal = journal;
@@ -537,6 +557,7 @@ export class Recorder {
   start(ms: number, now: number): void {
     if (this.since !== undefined) return;
     this.journal.record(this.book, this.id, [{ action: 'play', position: this.timeline.point(ms) }]);
+    this.used = true;
     this.last = ms;
     this.since = now;
   }
@@ -546,6 +567,7 @@ export class Recorder {
   }
 
   cut(ms: number, now: number, action?: string): void {
+    if (!this.used) return;
     const events: EventPoint[] = [];
     const elapsed = this.since === undefined ? 0 : Math.max(0, Math.floor(now - this.since));
     const delta = ms - this.last;
@@ -568,6 +590,7 @@ export class Recorder {
 
   seek(to: number, now: number): void {
     this.journal.record(this.book, this.id, [{ action: 'seek', position: this.timeline.point(to) }]);
+    this.used = true;
     this.last = to;
     if (this.since !== undefined) this.since = now;
   }

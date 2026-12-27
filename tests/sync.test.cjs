@@ -151,3 +151,48 @@ test('owner isolation and rollback across local history and events', () => {
   assert.equal(journal.recent('book').position.book_ms, 0)
   assert.equal(JSON.parse(journal.prepare('branch1', 20)).events.length, 1)
 })
+
+test('opening the same album waits for the previous durable receipt, unrelated books are never blocked', async()=>{
+  let start, allow
+  const busy=new Promise(resolve=>{start=resolve})
+  const gate=new Promise(resolve=>{allow=resolve})
+  const {recorder,engine,journal}=setup(async req=>{
+    start()
+    await gate
+    return response(receipt(req.body))
+  })
+  recorder.start(0,0)
+  recorder.cut(5000,5000,'pause')
+  const sending=engine.flush()
+  await busy
+  assert.equal(await engine.beforeOpen('different'),undefined)
+  let done=false
+  const pending=engine.beforeOpen(book.item_id).then(result=>{done=true;return result})
+  await new Promise(resolve=>setImmediate(resolve))
+  assert.equal(done,false)
+  allow()
+  const saved=await pending
+  await sending
+  assert.equal(saved.pending,false)
+  assert.equal(saved.position.book_ms,5000)
+  assert.equal(journal.pending(),0)
+})
+
+test('cancelling playback does not cancel a durable sync already in flight',{timeout:2000},async()=>{
+  const {Cancellation,Cancelled}=require('../.cache/tests/Cancel')
+  let allow
+  const gate=new Promise(resolve=>{allow=resolve})
+  const {recorder,engine,journal}=setup(async req=>{
+    await gate
+    return response(receipt(req.body))
+  })
+  recorder.start(0,0)
+  const signal = new Cancellation()
+  const pending=engine.beforeOpen(book.item_id,signal)
+  signal.cancel()
+  await assert.rejects(pending,Cancelled)
+  assert.ok(journal.pending()>0)
+  allow()
+  await engine.flush()
+  assert.equal(journal.pending(),0)
+})

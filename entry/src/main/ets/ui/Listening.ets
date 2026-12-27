@@ -7,6 +7,7 @@ import { action, alpha, Backdrop, Glass, glyph, mix } from './Theme';
 import { Cover, coverTint } from './Cover';
 import { failure, loading, progressLine } from './Common';
 import { Chapters } from './Chapters';
+import { QueueDirectory } from './Queue';
 import { PanelName } from '../core/Navigation';
 
 interface JacketArgs {
@@ -142,7 +143,7 @@ export struct ListeningPage {
   private get side(): number {
     const available = r.height - r.top - r.bottom - 60;
     if (this.landscape) return Math.min(r.width * 0.36, available * 0.87, 380);
-    const extra = (this.state.error ? 63 : 0) + (this.state.timerEnd || this.state.timerAt ? 32 : 0) +
+    const extra = (this.state.error ? 63 : 0) + (this.state.timerEnd || this.state.timerAt || this.state.timerItems ? 32 : 0) +
       (this.state.repeatA >= 0 ? 36 : 0);
     return Math.max(105, Math.min(r.width * 0.68, available * 0.46, available - (this.compact ? 342 : 390) - extra, 370));
   }
@@ -215,6 +216,10 @@ export struct ListeningPage {
   }
 
   private detail(c: Chapter): string {
+    if (this.state.singleTrack) {
+      return '第 ' + (this.state.queueIndex + 1) + ' / ' + this.state.queueSize + ' 条  ·  已听 ' +
+        percent(this.at(c) - c.start_ms, c.end_ms - c.start_ms);
+    }
     const prefix = this.state.total <= 1 ? '' : this.state.index < 0 ? '全 ' + this.state.total + ' 章  ·  ' :
       '第 ' + (this.state.index + 1) + ' / ' + this.state.total + ' 章  ·  ';
     return prefix + '已听 ' + percent(this.at(c), this.state.duration);
@@ -240,7 +245,8 @@ export struct ListeningPage {
         .opacity(0.001).accessibilityText('本章播放进度 ' + clock(this.at($$.c) - $$.c.start_ms))
         .onChange((value: number, mode: SliderChangeMode) => {
           if (mode === SliderChangeMode.End || mode === SliderChangeMode.Click) {
-            const at = r.player?.clock?.seekWithin(this.state.position, value / 10000);
+            const at = Math.min($$.c.end_ms - 1, $$.c.start_ms +
+              Math.floor(($$.c.end_ms - $$.c.start_ms) * value / 10000));
             if (at !== undefined) r.player?.seek(at);
             this.preview = -1;
           } else this.preview = value / 10000;
@@ -249,7 +255,8 @@ export struct ListeningPage {
     Row() {
       Text(clock(this.at($$.c) - $$.c.start_ms)).fontSize(13).fontColor(r.pp.muted)
       Blank()
-      Text(r.prefs.remaining ? '全书剩余 ' + clock((this.state.duration - this.at($$.c)) / this.state.speed) :
+      Text(this.state.singleTrack ? '本条剩余 ' + clock(($$.c.end_ms - this.at($$.c)) / this.state.speed) :
+        r.prefs.remaining ? '全书剩余 ' + clock((this.state.duration - this.at($$.c)) / this.state.speed) :
         '全书 ' + clock(this.state.duration)).fontSize(13).fontColor(r.pp.muted).maxLines(1)
         .onClick(() => r.settings(p => { p.remaining = !p.remaining; }))
       Blank()
@@ -302,8 +309,9 @@ export struct ListeningPage {
         if (!this.shortPanel) {
           Text(this.detail($$.c)).fontColor(r.pp.muted).fontSize(13).lineHeight(21).margin({ top: 7 })
         }
-        if (this.state.timerAt || this.state.timerEnd) {
+        if (this.state.timerAt || this.state.timerEnd || this.state.timerItems) {
           Text(this.state.timerAt ? '定时 · ' + clock(r.seconds * 1000) :
+            this.state.timerItems ? '听完 ' + this.state.timerItems + ' 条后暂停' :
             '听至 ' + clock(this.state.timerEnd) + ' 后暂停').fontColor(r.pp.primary)
             .fontSize(14).padding(5).onClick(() => { r.panel = 'timer'; })
         }
@@ -324,7 +332,8 @@ export struct ListeningPage {
       Row() {
         this.tool({ label: '目录', name: 'chapters', icon: $r('app.media.ic_list') })
         this.tool({ label: '倍速', name: 'speed', icon: $r('app.media.ic_speed'), enabled: this.state.speed !== 1 })
-        this.tool({ label: '定时', name: 'timer', icon: $r('app.media.ic_timer'), enabled: !!(this.state.timerAt || this.state.timerEnd) })
+        this.tool({ label: '定时', name: 'timer', icon: $r('app.media.ic_timer'),
+          enabled: !!(this.state.timerAt || this.state.timerEnd || this.state.timerItems) })
         this.tool({ label: '音效', name: 'sound', icon: $r('app.media.ic_equalizer'),
           enabled: !this.state.soundIssue && (r.prefs.effect !== 'original' || r.prefs.skipSilence) })
         this.tool({ label: '书签', name: 'bookmarks', icon: $r('app.media.ic_bookmarks') })
@@ -406,8 +415,12 @@ export struct ListeningPage {
           this.panelBook({ book: this.state.book, chapter: this.state.chapter })
           Divider().color(r.p.hairline).margin({ top: 5, bottom: 9 })
           Column() {
-            Chapters({ book: this.state.book, time: r.player!.clock!, at: this.state.position,
-              inPlayer: true, marks: this.marks })
+            if (this.state.queueSize) {
+              QueueDirectory({ current: this.state.queueIndex })
+            } else {
+              Chapters({ book: this.state.book, time: r.player!.clock!, at: this.state.position,
+                inPlayer: true, marks: this.marks })
+            }
           }.layoutWeight(1).width('100%')
         } else {
           Scroll() {

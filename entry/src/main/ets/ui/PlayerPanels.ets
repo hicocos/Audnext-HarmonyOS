@@ -10,6 +10,7 @@ import { action, caption, glyph, pill } from './Theme';
 import { failure, hint, link, loading, navRow, section, Segments, switchRow } from './Common';
 import { option, ReaderSheet } from './Drawer';
 import { Chapters } from './Chapters';
+import { QueueDirectory } from './Queue';
 
 interface SkipRowArgs {
   name: string;
@@ -44,7 +45,7 @@ export function playbackChoices(reopen: boolean = false) {
     option({ text: '本机副本', selected: r.audio.mode === 'offline', choose: () => {
       if (r.audio.book) {
         r.panel = '';
-        r.player?.open(r.audio.book.item_id, r.audio.position, r.audio.playing || !!r.audio.error, 'offline');
+        r.player?.switchSource('offline');
       }
     }, detail: '直接播放已校验的离线音频' })
   }
@@ -53,7 +54,7 @@ export function playbackChoices(reopen: boolean = false) {
       r.settings(p => { p.playback = mode; });
       if (reopen && r.audio.book) {
         r.panel = '';
-        r.player?.open(r.audio.book.item_id, r.audio.position, r.audio.playing || !!r.audio.error, 'online');
+        r.player?.switchSource('online');
       }
     }, detail: modeNotes[i] })
   }, (mode: string) => mode)
@@ -89,7 +90,7 @@ export struct PlayerPanel {
   prepare(): void {
     this.issue = '';
     if (this.panel === 'skip') this.readSkip();
-    if (this.panel === 'bookmarks' || this.panel === 'chapters') this.readMarks();
+    if (this.panel === 'bookmarks' || this.panel === 'chapters' && !this.state.queueSize) this.readMarks();
   }
 
   private async readMarks(): Promise<void> {
@@ -146,15 +147,17 @@ export struct PlayerPanel {
     r.player?.sleep(minutes, chapters);
     r.seconds = Math.round(minutes * 60);
     r.panel = '';
-    r.message(minutes ? minutes + ' 分钟后暂停' : chapters ?
+    r.message(minutes ? minutes + ' 分钟后暂停' : chapters && this.state.singleTrack ?
+      '听完 ' + Math.min(chapters, this.state.queueSize - this.state.queueIndex) + ' 条后暂停' : chapters ?
       (chapters === 1 ? '本章结束后暂停' : chapters + ' 章后暂停') : '已关闭定时');
   }
 
   @Builder
   sleep() {
-    if (this.state.timerAt || this.state.timerEnd) {
+    if (this.state.timerAt || this.state.timerEnd || this.state.timerItems) {
       Row() {
-        Text(this.state.timerAt ? '剩余 ' + clock(r.seconds * 1000) : '听至 ' + clock(this.state.timerEnd))
+        Text(this.state.timerAt ? '剩余 ' + clock(r.seconds * 1000) :
+          this.state.timerItems ? '听完 ' + this.state.timerItems + ' 条后暂停' : '听至 ' + clock(this.state.timerEnd))
           .fontSize(18).fontColor(r.p.primary)
         Blank()
         link({ label: '关闭定时', tap: () => this.timer(0), color: r.p.danger })
@@ -171,6 +174,10 @@ export struct PlayerPanel {
               })
           }, (m: number) => String(m))
         }.width('100%')
+      } else if (this.state.timerItems) {
+        if (this.state.queueIndex + this.state.timerItems < this.state.queueSize) {
+          link({ label: '再听一条', tap: () => r.player?.extendTimer(0) })
+        }
       } else if (this.state.timerEnd < this.state.duration) {
         link({ label: '再听一章', tap: () => r.player?.extendTimer(0) })
       }
@@ -195,11 +202,13 @@ export struct PlayerPanel {
     }.width('100%').margin({ top: 12 })
     fadeOptions()
     switchRow({ title: '睡前模式', checked: r.prefs.bedtime, toggle: (v: boolean) => r.settings(p => { p.bedtime = v; }) })
-    section({ title: '按章节' })
-    caption({ text: this.state.repeatA >= 0 ? '按章定时将结束片段复听。' : '含当前章', color: r.p.muted })
+    section({ title: this.state.singleTrack ? '按连播条数' : '按章节' })
+    caption({ text: this.state.repeatA >= 0 ? '按集定时将结束片段复听。' :
+      this.state.singleTrack ? '含当前音频' : '含当前章', color: r.p.muted })
     Row({ space: 7 }) {
       ForEach([1, 2, 3, 5], (n: number) => {
-        Button(n === 1 ? '本章' : n + ' 章').fontSize(15).layoutWeight(1).fontColor(r.p.primary)
+        Button(this.state.singleTrack ? (n === 1 ? '本条' : n + ' 条') : n === 1 ? '本章' : n + ' 章')
+          .fontSize(15).layoutWeight(1).fontColor(r.p.primary)
           .backgroundColor(r.p.selected).height(45).onClick(() => this.timer(0, n))
       }, (n: number) => String(n))
     }.width('100%').margin({ top: 8 })
@@ -207,11 +216,11 @@ export struct PlayerPanel {
       TextInput({ text: this.numberOfChapters, placeholder: '自定章节数' }).fontSize(16).fontColor(r.p.ink).layoutWeight(1)
         .type(InputType.Number).maxLength(2).backgroundColor(r.p.light).height(46)
         .onChange((text: string) => { this.numberOfChapters = text; })
-      Text('章').fontColor(r.p.muted).fontSize(14)
+      Text(this.state.singleTrack ? '条' : '章').fontColor(r.p.muted).fontSize(14)
       pill({ text: '听完暂停', icon: $r('app.media.ic_bedtime'), p: r.p, tap: () => {
         const count = Number(this.numberOfChapters);
         if (Number.isInteger(count) && count >= 1 && count <= 99) this.timer(0, count);
-        else r.message('请输入 1 到 99 章');
+        else r.message(this.state.singleTrack ? '请输入 1 到 99 条' : '请输入 1 到 99 章');
       } })
     }.width('100%').margin({ top: 12 })
   }
@@ -340,6 +349,11 @@ export struct PlayerPanel {
   build() {
     if (this.panel === 'sound') {
       SoundPanel()
+    } else if (this.panel === 'chapters' && this.state.queueSize) {
+      ReaderSheet({ title: this.state.queueTitle, scroll: false }) {
+        QueueDirectory({ current: this.state.queueIndex }).width('100%').height(r.height * 0.68)
+          .padding({ left: 19, right: 19, bottom: r.bottom + 12 })
+      }
     } else if (this.panel === 'chapters' && this.state.book && r.player?.clock) {
       ReaderSheet({ title: '目录', scroll: false }) {
         Column() {

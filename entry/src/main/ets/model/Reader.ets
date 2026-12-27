@@ -612,6 +612,7 @@ export class Reader {
       this.run(async () => {
         await this.refreshIdentity();
         if (client !== this.client || !this.profile) return;
+        this.player?.refreshPaused();
         await books.refreshHome();
         await books.notifications();
       });
@@ -766,12 +767,12 @@ export class Reader {
     } else this.player?.open(book.item_id, at, true, undefined, at !== undefined ? book.media_version_id : undefined);
   }
 
-  playQueue(items: QueueItem[], index: number): void {
+  playQueue(items: QueueItem[], index: number, title: string = '收藏连播'): void {
     if (!items.length) return;
     this.panel = '';
     this.expanded = this.expanded || !this.sideAllowed;
     this.bars();
-    this.player?.playQueue(items, index);
+    this.player?.playQueue(items, index, title);
   }
 
   get mayDownload(): boolean {

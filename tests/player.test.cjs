@@ -518,3 +518,131 @@ test('a link or bookmark cannot resume against a different media version', async
   assert.equal(output.sources.length,0)
   assert.ok(!requests.some(req => req.url.endsWith('/playback/sessions')))
 })
+
+const lineup = [
+  {itemId:'book',track:'one',version:'v1',title:'上篇',album:'小径'},
+  {itemId:'book',track:'two',version:'v1',title:'下篇',album:'小径'},
+  {itemId:'book',version:'v1',title:'小径'}
+]
+
+test('selected audio follows the original queue, even when chapters cross track boundaries', async()=>{
+  const {player,output}=setup()
+  await player.playQueue(lineup,1,'夜读')
+  assert.equal(player.snapshot.position,60000)
+  assert.equal(player.snapshot.chapter.title,'下篇')
+  assert.equal(player.snapshot.chapter.start_ms,60000)
+  assert.equal(player.snapshot.queueTitle,'夜读')
+  assert.equal(player.snapshot.queueIndex,1)
+  await player.jump(false)
+  assert.equal(player.snapshot.position,60000)
+  output.tick(19000,19000)
+  assert.equal(player.snapshot.chapter.title,'下篇')
+  await player.chapter(false)
+  assert.equal(player.snapshot.queueIndex,0)
+  await player.chapter(true)
+  assert.equal(player.snapshot.queueIndex,1)
+  await player.pause()
+  await player.switchSource('online')
+  assert.equal(player.snapshot.queueSize,3)
+  assert.equal(player.snapshot.playing,false)
+  assert.equal(player.snapshot.position,60000)
+  await player.play()
+  await player.chapter(true)
+  assert.equal(player.snapshot.queueIndex,2)
+  assert.equal(player.snapshot.singleTrack,false)
+})
+
+test('queue timer counts entries, extends by a single track and stops before opening the third', async()=>{
+  const {player,output}=setup()
+  await player.playQueue(lineup)
+  player.sleep(0,1)
+  assert.equal(player.snapshot.timerEnd,60000)
+  player.extendTimer(0)
+  assert.equal(player.snapshot.timerEnd,0)
+  assert.equal(player.snapshot.timerItems,2)
+  output.events.completed()
+  await player.settled()
+  assert.equal(player.snapshot.queueIndex,1)
+  assert.equal(player.snapshot.timerItems,1)
+  assert.equal(player.snapshot.timerEnd,timeline.duration_ms)
+  output.events.completed()
+  await player.settled()
+  assert.equal(output.sources.length,2)
+  assert.equal(player.snapshot.timerItems,0)
+  assert.equal(player.snapshot.playing,false)
+  await player.play()
+  assert.equal(player.snapshot.queueIndex,2)
+  assert.equal(player.snapshot.playing,true)
+})
+
+test('a selected track uses its own intro/outro, without marking a partially heard book complete', async()=>{
+  const {player,output}=skipping(setup())
+  let done=0
+  player.onFinished=()=>done++
+  await player.playQueue(lineup)
+  assert.equal(player.snapshot.position,4000)
+  output.tick(55010,51010)
+  await player.settled()
+  assert.equal(player.snapshot.queueIndex,1)
+  assert.equal(player.snapshot.position,64000)
+  assert.equal(output.sources.at(-1).offset,4000)
+  assert.equal(done,0)
+  player.automatic=false
+  output.events.completed()
+  await player.settled()
+  assert.equal(output.isPlaying,false)
+  assert.equal(done,0)
+})
+
+test('five-minute idle retirement releases the decoder and refreshes confirmed progress without writing a stale stop', async()=>{
+  const {player,output,sync,submitted} = setup()
+  const get = player.api.client.get.bind(player.api.client)
+  let attempts=0
+  player.api.client.get=(path,signal)=>{
+    if(path==='items/book/progress') { ++attempts; return Promise.resolve({position:clock.point(93000),revision:22}) }
+    return get(path,signal)
+  }
+  await player.open('book')
+  output.tick(12000,12000)
+  await player.pause()
+  await sync.flush()
+  const before = submitted.length
+  output.ms+=299999
+  player.pulse()
+  assert.ok(player.active)
+  output.ms++
+  player.pulse()
+  await player.settled()
+  await sync.flush()
+  await new Promise(resolve=>setImmediate(resolve))
+  assert.equal(player.active,undefined)
+  assert.equal(attempts,1)
+  assert.equal(player.snapshot.playing,false)
+  assert.equal(player.snapshot.position,93000)
+  assert.equal(player.clock.chapter(93000).title,'潮汐')
+  assert.equal(submitted.length,before)
+})
+
+test('explicit paused seeking remains pinned when the stream expires', async()=>{
+  const {player,output,sync,requests}=setup()
+  await player.open('book')
+  await player.pause()
+  await player.seek(8000)
+  output.ms+=300000
+  player.pulse()
+  await player.settled()
+  await sync.flush()
+  assert.equal(player.active,undefined)
+  assert.ok(!requests.some(req=>req.url.endsWith('/progress')))
+  await player.play()
+  assert.equal(player.snapshot.position,8000)
+  assert.equal(output.isPlaying,true)
+})
+
+test('opening a paused player without listening or seeking submits no progress', async()=>{
+  const {player,sync,submitted}=setup()
+  await player.open('book',undefined,false)
+  await player.stop()
+  await sync.flush()
+  assert.equal(submitted.length,0)
+})

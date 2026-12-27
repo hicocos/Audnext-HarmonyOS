@@ -541,10 +541,12 @@ export struct CollectionPage {
     let index = 0;
     this.items.forEach((e: Entry, i: number) => {
       if (!playableEntry(e)) return;
-      queue.push({ itemId: e.item_id, track: e.track?.track_id, version: e.media_version_id });
+      queue.push({ itemId: e.item_id, track: e.track?.track_id, version: e.media_version_id,
+        title: e.track ? audioTitle(e.track, i) : e.title, album: e.track ? e.title : '整本专辑',
+        duration: e.track?.duration_ms ?? e.preview?.duration_ms });
       if (i < from) index++;
     });
-    if (index < queue.length) r.playQueue(queue, index);
+    if (index < queue.length) r.playQueue(queue, index, this.list?.name || '书单连播');
     else r.message('没有可播放的内容');
   }
 

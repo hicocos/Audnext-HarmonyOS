@@ -548,8 +548,7 @@ export class Downloads {
     let session = this.continuing(row);
     let position: number | undefined;
     if (reachable) {
-      if (this.sync.journal.recent(item)?.pending) await this.sync.flush().catch(() => {});
-      const local = this.sync.journal.recent(item);
+      const local = await this.sync.beforeOpen(item, signal);
       if (!local?.pending && !this.sync.journal.working().some(b => b.session.item_id === item && !!b.conflict)) {
         const progress = await this.client.get<Progress>('items/' + safeId(item) + '/progress', signal).catch(() => undefined);
         if (progress?.position?.media_version_id === row.version) position = progress.position.book_ms;
