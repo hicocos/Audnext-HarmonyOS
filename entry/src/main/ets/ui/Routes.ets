@@ -26,14 +26,14 @@ export struct RoutePage {
   build() {
     Stack() {
       Column().width("100%").height("100%").hitTestBehavior(HitTestMode.Block)
-      Backdrop({ p: r.p, wash: r.p.dark ? 0.59 : 0.68 })
+      Backdrop({ p: r.p })
       Column() {
         if ((this.route.name === 'find' || this.route.name === 'entity') && r.books) {
           FindPage({ data: r.books, route: this.route })
         } else if (this.route.name === 'detail' && r.books) {
           DetailPage({ item: this.route.arg, data: r.books, generation: r.foregroundId, shared: this.route.shared })
         } else if (this.route.name === 'settings') {
-          SettingsPage({ start: this.route.arg === 'playback' ? 1 : this.route.arg === 'network' ? 3 : 0 })
+          SettingsPage({ start: this.route.arg === 'playback' ? 1 : this.route.arg === 'tools' ? 2 : this.route.arg === 'network' ? 3 : 0 })
         } else if (this.route.name === 'about') {
           AboutPage()
         } else if (this.route.name === 'marks' && r.books) {

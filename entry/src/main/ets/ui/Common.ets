@@ -317,10 +317,12 @@ export struct Tile {
   @Param side: number = 102;
   @Event open: () => void = () => r.go('detail', this.book.item_id);
 
+  private get bookHeight(): number { return r.p.clear ? this.side / 0.82 : this.side; }
+
   build() {
     Column() {
       Stack({ alignContent: Alignment.Bottom }) {
-        Cover({ book: this.book }).width(this.side).height(this.side)
+        Cover({ book: this.book, shelf: r.p.clear }).width(this.side).height(this.bookHeight)
         Row() {
           if (this.book.card?.completed || r.playableCopy(this.book)) {
             Stack() {
@@ -343,7 +345,7 @@ export struct Tile {
           }.height(3).width(this.side - 18).backgroundColor('#5C000000').borderRadius(2).margin({ bottom: 3 })
             .accessibilityText('已听 ' + percent(bookPosition(this.book), this.book.duration_ms!))
         }
-      }.width(this.side).height(this.side).borderRadius(11).clip(true)
+      }.width(this.side).height(this.bookHeight).borderRadius(11).clip(true)
       Text(this.book.title).fontColor(r.p.ink).fontWeight(600).fontSize(14)
         .lineHeight(20).maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis }).margin({ top: 7 })
       Text(volumeLabel(this.book) || people(this.book) || people(this.book, true) || (this.book.duration_ms ? clock(this.book.duration_ms) : ''))

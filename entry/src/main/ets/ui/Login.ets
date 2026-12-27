@@ -266,8 +266,8 @@ export struct Login {
   @Builder
   circle(icon: Resource, label: string, tap: () => void) {
     Stack() {
-      action({ icon: icon, label: label, color: r.p.ink, tap: tap, size: 23 })
-    }.width(48).height(48).attributeModifier(new Glass(r.p, 24))
+      action({ icon: icon, label: label, color: r.p.clear && !this.wideLogin ? '#FFFFFF' : r.p.ink, tap: tap, size: 23 })
+    }.width(48).height(48).attributeModifier(new Glass(r.p, 24, r.p.clear && !this.wideLogin ? '#31153244' : ''))
   }
 
   @Builder
@@ -435,82 +435,142 @@ export struct Login {
       .margin({ top: 20 })
   }
 
+  @Builder
+  fields() {
+    if (r.incoming && !this.site) {
+      Text('登录后查看分享的书籍').width('100%').fontSize(14).fontColor(r.p.muted).margin({ bottom: 14 })
+    }
+    if (this.site) {
+      this.account()
+    } else {
+      this.field({ label: '站点地址', value: this.address, icon: $r('app.media.ic_language'),
+        update: (value: string) => this.addressChanged(value), kind: 'origin', limit: 768 })
+      if ((this.showCA || this.ca) && !localHttp(this.address)) {
+        Row() {
+          glyph({ icon: this.ca ? $r('app.media.ic_verified_user') : $r('app.media.ic_shield'),
+            color: r.p.primary, size: 17 })
+          this.link(this.ca ? '已载入站点 CA' : '私有站点 CA（可选）', () => this.certificate())
+          if (this.ca) {
+            action({ icon: $r('app.media.ic_close'), label: '移除 CA', color: r.p.muted, size: 19, tap: () => {
+              if (this.working) return;
+              this.ca = '';
+              this.showCA = true;
+              this.error = '';
+            } })
+          }
+        }.width('100%').margin({ top: 7 })
+        caption({ text: '只导入站点管理员提供的可信证书，证书仅用于此 HTTPS 地址。', color: r.p.muted, size: 13 })
+      }
+    }
+    if (this.error || r.loginError) {
+      Text(this.error || r.loginError).fontSize(14).fontColor(r.p.danger).width('100%').margin({ top: 14 })
+    }
+    if (this.hintLocal()) {
+      Text('如果内网站点只提供 HTTP，请手动在地址前加 http://。')
+        .fontSize(14).fontColor(r.p.muted).width('100%').margin({ top: 8 })
+    }
+    this.submitButton()
+    if (!this.site && r.profiles.length > 0) {
+      this.recent()
+    } else if (this.site) {
+      Row() {
+        if (this.mode === 'login') {
+          if (this.site.registration && this.site.registration !== 'closed') {
+            this.link('注册账号', () => this.reset('join'))
+          }
+          this.link('重设密码', () => this.reset('recover'))
+        } else {
+          this.link('返回登录', () => this.reset('login'))
+        }
+      }.width('100%').margin({ top: 7 })
+    }
+  }
+
+  private get wideLogin(): boolean { return r.width >= 620 && r.width > r.height; }
+  private get compactLogin(): boolean { return r.width < 350 || (r.context?.config.fontSizeScale ?? 1) > 1.24; }
+  private get inset(): number { return this.compactLogin ? 14 : 20; }
+
+  @Builder
+  controls() {
+    this.circle($r('app.media.ic_info'), '关于 Audnext', () => r.go('about'))
+    Row().width(10)
+    this.circle($r('app.media.ic_palette'), '主题与外观', () => { r.panel = 'appearance'; })
+  }
+
+  @Builder
+  harbor() {
+    Stack({ alignContent: this.wideLogin ? Alignment.End : Alignment.Top }) {
+      Column() {
+        Scroll() {
+          Column() {
+            if (!this.wideLogin) {
+              Row().height(Math.max(8, r.height * (!this.site && !r.profiles.length ? 0.51 : 0.29) - 60))
+            }
+            Column() {
+              Row() {
+                Text(this.site?.name ?? '登录站点').layoutWeight(1).fontSize(this.compactLogin ? 23 : 26)
+                  .fontColor(r.p.ink).lineHeight(32).fontWeight(700).maxLines(2)
+                  .textOverflow({ overflow: TextOverflow.Ellipsis })
+                if (this.wideLogin) { this.controls() }
+              }.width('100%')
+              if (!this.site) {
+                Text('连接你的有声书站点，在不同设备间接着听。').fontSize(14).lineHeight(21).fontColor(r.p.muted)
+                  .width('100%').margin({ top: 6, bottom: 24 })
+              } else { Row().height(6) }
+              this.fields()
+            }.width('100%').padding(this.inset)
+              .attributeModifier(new Glass(r.p, 28, r.p.dark ? '#D0132E42' : '#D1EAF9FF', 22))
+          }.width('100%').padding({ left: this.inset, right: this.inset, top: 12, bottom: r.bottom + 12 })
+        }.width('100%').constraintSize({ maxHeight: Math.max(110, r.height - r.top - (this.wideLogin ? 0 : 60)) })
+          .scrollBar(BarState.Off).align(Alignment.Top)
+      }.width('100%').constraintSize({ maxWidth: this.wideLogin ? Math.max(336, Math.min(464, r.width * 0.49)) : 500 })
+        .padding({ top: r.top + (this.wideLogin ? 0 : 60) })
+      Row() {
+        Image($r('app.media.brand')).width(40).height(40).draggable(false).accessibilityText('Audnext')
+        if (r.width >= 200 + 96 * (r.context?.config.fontSizeScale ?? 1)) {
+          Text('Audnext').fontSize(23).fontWeight(600).fontColor('#FFFFFF').letterSpacing(-1).margin({ left: 6 })
+        }
+        Blank()
+        if (!this.wideLogin) { this.controls() }
+      }.height(48).width(this.wideLogin ? '44%' : '100%').padding({ left: this.inset, right: this.inset })
+        .position({ x: 0, y: r.top + 12 })
+    }.width('100%').height('100%')
+  }
+
+  @Builder
+  classic() {
+    Scroll() {
+      Column() {
+        Row() {
+          if (!r.p.glass) { logo({ p: r.p, size: 39 }) }
+          Blank()
+          this.controls()
+        }.width('100%')
+        if (r.p.glass) {
+          Image($r('app.media.brand')).width(this.roomy() ? 98 : 71).height(this.roomy() ? 98 : 71)
+            .padding(this.roomy() ? 4 : 3).attributeModifier(new Glass(r.p, this.roomy() ? 25 : 19))
+            .margin({ top: this.roomy() ? Math.min(r.height * 0.066 + 4, 88) : 6 })
+            .draggable(false).accessibilityLevel('no')
+        }
+        Text(this.site?.name ?? (r.p.glass ? 'Audnext' : '连接 Audnext 站点'))
+          .width('100%').fontSize(r.p.glass && !this.site ? 37 : 30)
+          .fontColor(r.p.glass && !this.site ? r.p.word : r.p.ink)
+          .lineHeight(r.p.glass && !this.site ? 45 : 39)
+          .fontWeight(r.p.glass && !this.site ? 600 : FontWeight.Bold)
+          .letterSpacing(r.p.glass && !this.site ? -1.75 : 0).maxLines(3)
+          .textAlign(r.p.glass ? TextAlign.Center : TextAlign.Start)
+          .margin({ top: r.p.glass ? 14 : 28, bottom: this.site ? 8 : this.roomy() && r.p.glass ? 45 : 30 })
+        this.fields()
+      }.width('100%').constraintSize({ maxWidth: 500 })
+        .padding({ left: r.p.glass ? 23 : 25, right: r.p.glass ? 23 : 25,
+          top: r.top + (r.p.glass ? 11 : 20), bottom: 25 + r.bottom })
+    }.align(Alignment.Top).width('100%').height('100%').scrollBar(BarState.Off)
+  }
+
   build() {
     Stack() {
-      Scroll() {
-        Column() {
-          Row() {
-            if (!r.p.glass) { logo({ p: r.p, size: 39 }) }
-            Blank()
-            this.circle($r('app.media.ic_info'), '关于 Audnext', () => r.go('about'))
-            Row().width(10)
-            this.circle($r('app.media.ic_palette'), '主题与外观', () => { r.panel = 'appearance'; })
-          }.width('100%')
-          if (r.p.glass) {
-            Image($r('app.media.brand')).width(this.roomy() ? 98 : 71).height(this.roomy() ? 98 : 71)
-              .padding(this.roomy() ? 4 : 3).attributeModifier(new Glass(r.p, this.roomy() ? 25 : 19))
-              .margin({ top: this.roomy() ? Math.min(r.height * 0.066 + 4, 88) : 6 })
-              .draggable(false).accessibilityLevel('no')
-          }
-          Text(this.site?.name ?? (r.p.glass ? 'Audnext' : '连接 Audnext 站点'))
-            .width('100%').fontSize(r.p.glass && !this.site ? 37 : 30)
-            .fontColor(r.p.glass && !this.site ? r.p.word : r.p.ink)
-            .lineHeight(r.p.glass && !this.site ? 45 : 39)
-            .fontWeight(r.p.glass && !this.site ? 600 : FontWeight.Bold)
-            .letterSpacing(r.p.glass && !this.site ? -1.75 : 0).maxLines(3)
-            .textAlign(r.p.glass ? TextAlign.Center : TextAlign.Start)
-            .margin({ top: r.p.glass ? 14 : 28, bottom: this.site ? 8 : this.roomy() && r.p.glass ? 45 : 30 })
-          if (r.incoming && !this.site) {
-            Text('登录后查看分享的书籍').width('100%').fontSize(14).fontColor(r.p.muted).margin({ bottom: 14 })
-          }
-          if (this.site) {
-            this.account()
-          } else {
-            this.field({ label: '站点地址', value: this.address, icon: $r('app.media.ic_language'),
-              update: (value: string) => this.addressChanged(value), kind: 'origin', limit: 768 })
-            if ((this.showCA || this.ca) && !localHttp(this.address)) {
-              Row() {
-                glyph({ icon: this.ca ? $r('app.media.ic_verified_user') : $r('app.media.ic_shield'),
-                  color: r.p.primary, size: 17 })
-                this.link(this.ca ? '已载入站点 CA' : '私有站点 CA（可选）', () => this.certificate())
-                if (this.ca) {
-                  action({ icon: $r('app.media.ic_close'), label: '移除 CA', color: r.p.muted, size: 19, tap: () => {
-                    if (this.working) return;
-                    this.ca = '';
-                    this.showCA = true;
-                    this.error = '';
-                  } })
-                }
-              }.width('100%').margin({ top: 7 })
-              caption({ text: '只导入站点管理员提供的可信证书，证书仅用于此 HTTPS 地址。', color: r.p.muted, size: 13 })
-            }
-          }
-          if (this.error || r.loginError) {
-            Text(this.error || r.loginError).fontSize(14).fontColor(r.p.danger).width('100%').margin({ top: 14 })
-          }
-          if (this.hintLocal()) {
-            Text('如果内网站点只提供 HTTP，请手动在地址前加 http://。')
-              .fontSize(14).fontColor(r.p.muted).width('100%').margin({ top: 8 })
-          }
-          this.submitButton()
-          if (!this.site && r.profiles.length > 0) {
-            this.recent()
-          } else if (this.site) {
-            Row() {
-              if (this.mode === 'login') {
-                if (this.site.registration && this.site.registration !== 'closed') {
-                  this.link('注册账号', () => this.reset('join'))
-                }
-                this.link('重设密码', () => this.reset('recover'))
-              } else {
-                this.link('返回登录', () => this.reset('login'))
-              }
-            }.width('100%').margin({ top: 7 })
-          }
-        }.width('100%').constraintSize({ maxWidth: 500 })
-          .padding({ left: r.p.glass ? 23 : 25, right: r.p.glass ? 23 : 25,
-            top: r.top + (r.p.glass ? 11 : 20), bottom: 25 + r.bottom })
-      }.align(Alignment.Top).width('100%').height('100%').scrollBar(BarState.Off)
+      if (r.p.clear) { this.harbor() }
+      else { this.classic() }
       if (this.captcha && this.target) {
         Verification({ api: this.target, scene: this.captcha, cancel: () => { this.captcha = ''; },
           accepted: (proof: CaptchaProof) => {

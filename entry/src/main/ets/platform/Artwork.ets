@@ -1,5 +1,6 @@
 import { image } from '@kit.ImageKit';
-import { effectKit } from '@kit.ArkGraphics2D';
+import { JacketLight, jacketLight } from '../core/Jacket';
+import { drawing, effectKit } from '@kit.ArkGraphics2D';
 import { util } from '@kit.ArkTS';
 import { CoverCache, usableTag } from '../core/CoverCache';
 import { Store } from '../core/Store';
@@ -9,6 +10,9 @@ export interface Artwork {
   pixels: image.PixelMap;
   tint: string;
   bytes?: number;
+  width: number;
+  height: number;
+  light?: JacketLight;
 }
 
 async function colorOf(pixels: image.PixelMap): Promise<string> {
@@ -19,6 +23,21 @@ async function colorOf(pixels: image.PixelMap): Promise<string> {
       Math.round(channel).toString(16).padStart(2, '0')).join('');
   } catch {
     return '#1A5852';
+  }
+}
+
+async function sampleLight(pixels: image.PixelMap, width: number, height: number): Promise<JacketLight | undefined> {
+  const tiny = image.createPixelMapSync({ size: { width: 7, height: 9 }, editable: true,
+    pixelFormat: image.PixelMapFormat.RGBA_8888 });
+  try {
+    const canvas = new drawing.Canvas(tiny);
+    canvas.drawImageRectWithSrc(pixels, { left: width * 0.05, top: height * 0.05, right: width * 0.95, bottom: height * 0.95 },
+      { left: 0, top: 0, right: 7, bottom: 9 }, new drawing.SamplingOptions(drawing.FilterMode.FILTER_MODE_LINEAR));
+    const buffer = new ArrayBuffer(7 * 9 * 4);
+    await tiny.readPixelsToBuffer(buffer);
+    return jacketLight(new Uint8Array(buffer));
+  } finally {
+    await tiny.release();
   }
 }
 
@@ -100,7 +119,12 @@ export class Artworks {
             height: Math.max(1, Math.round(info.size.height * scale))
           }
         });
-        const art: Artwork = { pixels, tint: await colorOf(pixels), bytes: pixels.getPixelBytesNumber() };
+        const decoded = (await pixels.getImageInfo()).size;
+        const art: Artwork = { pixels, tint: await colorOf(pixels), bytes: pixels.getPixelBytesNumber(),
+          width: decoded.width, height: decoded.height };
+        if (large && path.startsWith('/api/v1/media/')) {
+          try { art.light = await sampleLight(pixels, decoded.width, decoded.height); } catch {}
+        }
         if (this.closed || generation !== this.generation) return undefined;
         if (!notStored) {
           this.cache.set(key, art);

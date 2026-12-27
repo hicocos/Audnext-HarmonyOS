@@ -383,7 +383,8 @@ export class Reader {
   private bars(): void {
     this.updateLight();
     const p = this.expanded ? this.pp : this.p;
-    const artwork = !this.expanded && this.routes[this.routes.length - 1]?.name === 'detail';
+    const artwork = !this.expanded && (this.routes[this.routes.length - 1]?.name === 'detail' ||
+      (!this.profile && !this.routes.length && this.p.clear));
     this.mainWindow?.setWindowSystemBarProperties({
       statusBarColor: '#00000000', navigationBarColor: '#00000000',
       statusBarContentColor: p.dark || artwork ? '#FFFFFF' : '#152925',

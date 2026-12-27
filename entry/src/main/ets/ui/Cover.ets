@@ -1,7 +1,8 @@
+import { JacketLight } from '../core/Jacket';
 import { Book } from '../core/Models';
 import { Artwork } from '../platform/Artwork';
 import { r } from '../model/Reader';
-import { mix } from './Theme';
+import { alpha, mix } from './Theme';
 
 export function artSeed(title: string): number {
   let raw = 0;
@@ -91,11 +92,54 @@ struct Illustration {
   }
 }
 
+export function illustrationLight(title: string): JacketLight {
+  const lower = sea[artSeed(title) % sea.length];
+  return { upper: coverTint(title), lower: mix(lower, '#6099B3', 0.32), accent: '#FFD88A' };
+}
+
+// Extend only the first and last pixels of a print to fill a fixed shelf
+// cell. The central image uses its real proportions, including edge text.
+@ComponentV2
+struct CoverMargin {
+  @Param @Require art: Artwork;
+  private brush = new CanvasRenderingContext2D(new RenderingContextSettings(true));
+
+  @Monitor('art')
+  paint(): void {
+    const ctx = this.brush;
+    const w = ctx.width;
+    const h = ctx.height;
+    const size = this.art;
+    if (!w || !h || !size.width || !size.height) return;
+    const scale = Math.min(w / size.width, h / size.height);
+    const x = (w - size.width * scale) / 2;
+    const y = (h - size.height * scale) / 2;
+    ctx.clearRect(0, 0, w, h);
+    if (y > 0.5) {
+      ctx.drawImage(size.pixels, 0, 0, size.width, 1, 0, 0, w, y + 1);
+      ctx.drawImage(size.pixels, 0, size.height - 1, size.width, 1, 0, h - y - 1, w, y + 1);
+    } else if (x > 0.5) {
+      ctx.drawImage(size.pixels, 0, 0, 1, size.height, 0, 0, x + 1, h);
+      ctx.drawImage(size.pixels, size.width - 1, 0, 1, size.height, w - x - 1, 0, x + 1, h);
+    }
+  }
+
+  build() {
+    Canvas(this.brush).width('100%').height('100%').onReady(() => this.paint())
+      .onAreaChange(() => this.paint()).accessibilityLevel('no').hitTestBehavior(HitTestMode.None)
+  }
+}
+
 @ComponentV2
 export struct Cover {
   @Param @Require book: Book;
   @Param large: boolean = false;
   @Param contain: boolean = false;
+  @Param fitted: boolean = false;
+  @Param shelf: boolean = false;
+  @Local span: number = 0;
+  @Local depth: number = 0;
+  @Event onLight: (tones: JacketLight) => void = () => {};
   @Param radius: number = 11;
   @Param lettering: boolean = true;
   @Event onInk: (color: string) => void = () => {};
@@ -129,16 +173,67 @@ export struct Cover {
       this.art = image;
     }
     this.onInk(this.art?.tint ?? coverTint(this.book.title));
+    this.onLight(this.art?.light ?? illustrationLight(this.book.title));
+  }
+
+  @Computed
+  get ratio(): number {
+    return this.art ? Math.max(0.25, Math.min(4, this.art.width / this.art.height)) : 1;
+  }
+
+  @Computed
+  get printWidth(): number {
+    return this.fitted && this.span ? Math.min(this.span, this.depth * this.ratio) : this.span;
+  }
+
+  @Computed
+  get printHeight(): number {
+    return this.fitted && this.depth ? Math.min(this.depth, this.span / this.ratio) : this.depth;
+  }
+
+  @Computed
+  get corner(): number {
+    return this.fitted || this.shelf ? Math.max(3, Math.min(this.printWidth, this.printHeight) * (this.large ? 0.07 : 0.09)) :
+      this.radius;
+  }
+
+  @Builder
+  edge() {
+    Row().width('100%').height('100%')
+      .linearGradient({ angle: 180, colors: [['#4AFFFFFF', 0], ['#09FFFFFF', 0.038], ['#00FFFFFF', 0.08],
+        ['#00FFFFFF', 0.926], ['#20051830', 0.985], ['#2EFFFFFF', 1]] })
+      .border({ color: { top: '#D6FFFFFF', right: '#73FFFFFF', bottom: '#A6FFFFFF', left: '#66FFFFFF' },
+        width: this.large ? 1.3 : 0.85, radius: this.corner })
+      .hitTestBehavior(HitTestMode.None).accessibilityLevel('no')
   }
 
   build() {
     Stack() {
-      if (this.art) {
-        Image(this.art.pixels).width('100%').height('100%').objectFit(this.contain ? ImageFit.Contain : ImageFit.Cover).draggable(false)
-      } else {
-        Illustration({ title: this.book.title, showTitle: this.lettering })
+      Stack() {
+        if (this.art) {
+          if (this.shelf) { CoverMargin({ art: this.art }) }
+          if (r.p.clear && this.fitted && !this.shelf) {
+            Image(this.art.pixels).width('100%').height('100%').objectFit(ImageFit.Cover)
+              .scale({ x: 1.059, y: 1.059 }).draggable(false).accessibilityLevel('no')
+          }
+          Image(this.art.pixels).width('100%').height('100%')
+            .objectFit(this.contain || this.shelf ? ImageFit.Contain : ImageFit.Cover)
+            .borderRadius(this.corner).draggable(false)
+            .padding(this.fitted && r.p.clear ? Math.min(5.4, Math.max(1.4, Math.min(this.printHeight, this.printWidth) * 0.022)) : 0)
+        } else {
+          Illustration({ title: this.book.title, showTitle: this.lettering })
+        }
+        if ((this.fitted || this.shelf) && r.p.clear) { this.edge() }
+      }.width(this.fitted && this.printWidth ? this.printWidth : '100%')
+        .height(this.fitted && this.printHeight ? this.printHeight : '100%')
+        .backgroundColor(this.contain ? Color.Transparent : r.p.light).borderRadius(this.corner).clip(true)
+        .shadow({ radius: r.p.clear && (this.fitted || this.shelf) ? this.large ? 10 : 3 : 0,
+          color: alpha('#06223E', this.large ? 0.39 : 0.22), offsetY: this.fitted ? 3 : 0 })
+    }.width('100%').height('100%').accessibilityText(this.book.title).onAreaChange((_: Area, area: Area) => {
+      if (this.fitted || this.shelf) {
+        this.span = Number(area.width);
+        this.depth = Number(area.height);
       }
-    }.width('100%').height('100%').backgroundColor(this.contain ? Color.Transparent : r.p.light)
-      .borderRadius(this.radius).clip(true).accessibilityText(this.book.title)
+    })
   }
 }

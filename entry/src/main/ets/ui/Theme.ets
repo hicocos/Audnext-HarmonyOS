@@ -96,6 +96,19 @@ export class Palette {
     this.hairline = dark ? '#314740' : '#DAE5DF';
     this.danger = dark ? '#FFB4AB' : '#A92F2E';
     this.orange = dark ? '#FFAE7B' : '#A44922';
+    if (p.liquid && p.accent === 0 && !bed) {
+      this.ink = dark ? '#F0F8FF' : '#112D3C';
+      this.muted = mix(dark ? '#A8C4D6' : '#49677B', this.ink, dark ? 0.32 : 0.44);
+      this.primary = dark ? '#6BE5CF' : mix('#007569', this.ink, 0.15);
+      this.onPrimary = dark ? '#003932' : '#FFFFFF';
+      this.word = mix(this.primary, this.muted, 0.25);
+      this.paper = this.night ? '#000000' : dark ? '#0B1C2D' : '#F2F9FC';
+      this.surface = this.night ? '#101619' : dark ? '#102134' : '#FFFFFF';
+      this.light = this.night ? '#192125' : dark ? '#192F43' : '#E7F2F7';
+      this.selected = dark ? '#124D4B' : '#B1F4E5';
+      this.hairline = dark ? '#36566C' : '#C5DDE4';
+      this.card = this.clear ? dark ? '#AD102134' : '#AAFFFFFF' : this.surface;
+    }
   }
 }
 
@@ -140,19 +153,46 @@ export class Glass implements AttributeModifier<CommonAttribute> {
 export struct Backdrop {
   @Param p: Palette = new Palette();
   @Param wash: number = 0;
+  @Param login: boolean = false;
+  @Local span: number = 0;
+  @Local depth: number = 0;
+
+  @Computed
+  get wide(): boolean { return this.span > this.depth; }
+
+  @Computed
+  get paintingWidth(): number {
+    return Math.max(this.span, this.depth * (this.wide ? 1.5 : 3 / 7));
+  }
+
+  @Computed
+  get paintingHeight(): number {
+    return this.paintingWidth / (this.wide ? 1.5 : 3 / 7);
+  }
 
   build() {
-    Stack() {
+    Stack({ alignContent: Alignment.TopStart }) {
       if (this.p.clear && !this.p.night) {
-        Image(this.p.dark ? $r('app.media.tide_night') : $r('app.media.tide_day'))
-          .width('100%').height('100%').objectFit(ImageFit.Fill).draggable(false)
+        if (this.login) {
+          Image(this.wide ? $r('app.media.harbor_wide') : $r('app.media.harbor'))
+            .width(this.paintingWidth).height(this.paintingHeight).objectFit(ImageFit.Fill).draggable(false)
+            .position({ x: (this.span - this.paintingWidth) * (this.wide ? 0.28 : 0.5),
+              y: this.wide ? (this.depth - this.paintingHeight) * 0.41 : 0 })
+          if (this.p.dark) { Column().width('100%').height('100%').backgroundColor('#5504172C') }
+        } else {
+          Image(this.p.dark ? this.wide ? $r('app.media.tide_night_wide') : $r('app.media.tide_night') :
+            this.wide ? $r('app.media.tide_day_wide') : $r('app.media.tide_day'))
+            .width('100%').height('100%').objectFit(ImageFit.Fill).draggable(false)
+        }
       }
       if (this.wash > 0) {
         Column().width('100%').height('100%').backgroundColor(alpha(this.p.paper, this.wash))
-        Column().width('100%').height('100%').backgroundColor(alpha(this.p.primary, 0.025))
       }
-    }.width('100%').height('100%').backgroundColor(this.p.paper).hitTestBehavior(HitTestMode.None)
-      .accessibilityLevel('no-hide-descendants')
+    }.width('100%').height('100%').backgroundColor(this.login && this.p.clear ? '#081E2C' : this.p.paper)
+      .onAreaChange((_prior: Area, next: Area) => {
+        this.span = Number(next.width);
+        this.depth = Number(next.height);
+      }).clip(true).hitTestBehavior(HitTestMode.None).accessibilityLevel('no-hide-descendants')
   }
 }
 

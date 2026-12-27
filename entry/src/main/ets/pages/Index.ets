@@ -29,7 +29,7 @@ struct Index {
 
   build() {
     Stack({ alignContent: Alignment.Bottom }) {
-      Backdrop({ p: r.p, wash: r.profile ? (r.p.dark ? 0.59 : 0.68) : 0 })
+      Backdrop({ p: r.p, login: !r.profile })
       Row() {
         Stack({ alignContent: Alignment.Bottom }) {
           if (r.profile && r.books) {

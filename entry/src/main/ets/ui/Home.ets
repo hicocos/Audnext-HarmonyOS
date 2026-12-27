@@ -1,3 +1,5 @@
+import { ContinueCarousel } from './Harbor';
+import { volumeLabel } from '../core/Works';
 import { SoundBars } from './SoundLight';
 import { offlineTitles } from '../core/Orders';
 import { elapsed } from '../core/History';
@@ -60,16 +62,31 @@ export struct HomePage {
     const list = !r.connected || this.data.usingCopies ? offlineTitles(r.copies, this.data.history, true)
       .filter((book: Book) => !this.data.library || book.library_id === this.data.library) : this.data.continued;
     const current = r.audio.book;
+    if (current && r.beside) return list.filter((book: Book) => book.item_id !== current.item_id);
     if (current && r.audio.message !== '已听完') {
       return [current].concat(list.filter((b: Book) => b.item_id !== current.item_id));
     }
     return list;
   }
 
+  @Computed
+  get offline(): boolean { return !r.connected || this.data.usingCopies; }
+
+  @Computed
+  get localBooks(): Book[] {
+    return offlineTitles(r.copies, this.data.history).filter((b: Book) => !this.data.library || b.library_id === this.data.library);
+  }
+
+  @Computed
+  get highlight(): Book | undefined {
+    return this.data.home?.recently_added?.find(book => book.card?.has_audio !== false &&
+      (!book.availability || book.availability === 'available') && (!r.beside || book.item_id !== r.audio.book?.item_id));
+  }
+
   private added(): Book[] {
-    if (!r.connected) return [];
-    const id = this.candidates[0]?.item_id ?? this.data.home?.recently_added?.[0]?.item_id;
-    return this.overview?.recently_added?.filter((v: Book) => v.item_id !== id) ?? [];
+    if (this.offline) return [];
+    const id = this.candidates[0]?.item_id ?? this.highlight?.item_id;
+    return this.overview?.recently_added?.filter((v: Book) => v.item_id !== id && (!r.beside || r.audio.book?.item_id !== v.item_id)) ?? [];
   }
 
   private line(book: Book): string {
@@ -188,18 +205,21 @@ export struct HomePage {
           .accessibilityGroup(true).onClick(() => r.go('sync'))
       }
       if (this.candidates.length) {
-        this.banner({ book: this.candidates[0], resume: true })
-      } else if (!r.connected || this.data.usingCopies) {
+        if (r.p.clear) {
+          ContinueCarousel({ books: this.candidates.slice(0, this.offline ? 1 : 12) })
+        } else { this.banner({ book: this.candidates[0], resume: true }) }
+      } else if (this.offline && !this.localBooks.length) {
         hint({ title: '网络未连接', message: '联网后可查看书库和其他设备的收听记录。', icon: $r('app.media.ic_cloud_off') })
-      } else if (this.data.busy) {
+      } else if (!this.offline && this.data.busy && !this.data.home) {
         Column() {
           loading({ label: '正在读取书库' })
         }.height(Math.max(151, this.bannerSize() + 34)).justifyContent(FlexAlign.Center).width('100%')
           .attributeModifier(new Glass(r.p, 26))
-      } else if (this.data.home?.recently_added?.length) {
-        this.banner({ book: this.data.home!.recently_added[0], resume: false })
+      } else if (!this.offline && this.highlight) {
+        if (r.p.clear) { ContinueCarousel({ books: [this.highlight], resume: false }) }
+        else { this.banner({ book: this.highlight, resume: false }) }
       }
-      homeActions()
+      if (!this.offline || r.copies.length) { homeActions() }
       if (this.data.dailyGoal) { this.summary() }
       if (r.copies.length && (!r.connected || this.data.error)) {
         Row({ space: 9 }) {
@@ -208,7 +228,15 @@ export struct HomePage {
           glyph({ icon: $r('app.media.ic_chevron_right'), color: r.p.muted, size: 19 })
         }.width('100%').padding(16).attributeModifier(new Glass(r.p, 19)).onClick(() => r.go('downloads'))
       } else if (this.data.error && r.connected) { failure({ message: this.data.error, retry: () => this.data.refreshHome() }) }
-      if (this.candidates.length > 1) {
+      if (this.offline && this.localBooks.some((book: Book) => book.item_id !== this.candidates[0]?.item_id)) {
+        Column() {
+          section({ title: '可离线收听', label: '全部下载', more: () => r.go('downloads') })
+          ForEach(this.localBooks.filter((b: Book) => b.item_id !== this.candidates[0]?.item_id).slice(0, 5), (book: Book) => {
+            BookRow({ book: book, listen: () => r.listenLocal(book.item_id) })
+          }, (b: Book) => b.item_id + '/' + b.media_version_id)
+        }.margin({ top: 11 })
+      }
+      if (this.candidates.length > 1 && !this.offline) {
         Column() {
           section({ title: '最近收听', label: '全部在听', more: () => r.select(3, 0) })
           ForEach(this.candidates.slice(1, 4), (book: Book) => {
@@ -219,16 +247,20 @@ export struct HomePage {
       if (this.added().length) {
         Column() {
           section({ title: '最近入库', label: '更多书目', more: () => r.go('find') })
-          strip({ books: this.added() })
+          ForEach([this.added()[0].item_id], (_id: string) => {
+            strip({ books: this.added() })
+          }, (id: string) => id)
         }.margin({ top: 12 })
       }
-      if (r.connected && this.data.home?.continue_series?.length) {
+      if (!this.offline && this.data.home?.continue_series?.length) {
         Column() {
           section({ title: '系列下一卷' })
-          strip({ books: this.data.home!.continue_series })
+          ForEach(this.data.home!.continue_series.slice(0, 5), (book: Book) => {
+            BookRow({ book: book, subtitle: volumeLabel(book) })
+          }, (book: Book) => book.item_id)
         }.margin({ top: 11 })
       }
-      if (r.connected && this.overview?.counts && this.overview!.counts.readable_items >= 0) {
+      if (!this.offline && this.overview?.counts && this.overview!.counts.readable_items >= 0) {
         Row() {
           this.count({ name: '馆藏', value: this.overview!.counts.readable_items, tap: () => r.go('find') })
           this.count({ name: '在听', value: this.overview!.counts.in_progress_items, tap: () => r.select(3, 0) })
