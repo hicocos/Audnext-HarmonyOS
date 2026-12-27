@@ -1,10 +1,11 @@
+import { candidates, due } from '../core/CopyBatch';
 import { Download, humanBytes, validCopy } from '../core/Downloads';
 import { Book } from '../core/Models';
 import { matchesBook } from '../core/Orders';
 import { stamp } from '../core/History';
 import { r } from '../model/Reader';
 import { action, caption, Glass, glyph, pill } from './Theme';
-import { backTitle, hint, link, navRow, progressLine, reach, Segments } from './Common';
+import { backTitle, hint, link, progressLine, reach } from './Common';
 import { Cover } from './Cover';
 import { ConfirmSheet, option, ReaderSheet } from './Drawer';
 
@@ -96,6 +97,121 @@ struct TaskCard {
   }
 }
 
+
+@ComponentV2
+struct ManageCopies {
+  @Param @Require checking: boolean;
+  @Local selected: Set<string> = new Set();
+  @Local confirm: Download[] = [];
+  @Local shown: number = 36;
+  @Local now: number = Date.now();
+
+  aboutToAppear(): void {
+    if (this.checking) {
+      this.selected = new Set(r.copies.filter((v: Download) => due(v, this.now)).map((v: Download) => v.item.item_id));
+    }
+  }
+
+  @Computed
+  get options(): Download[] { return candidates(r.copies, this.checking, r.audio.book?.item_id); }
+
+  @Computed
+  get chosen(): Download[] { return this.options.filter((v: Download) => this.selected.has(v.item.item_id)); }
+
+  private bytes(rows: Download[]): string {
+    return humanBytes(rows.reduce((n: number, row: Download) => n + row.bytes, 0));
+  }
+
+  private close(): void {
+    if (r.batch?.result) r.copyBatch?.reset();
+    r.panel = '';
+  }
+
+  private start(): void {
+    const rows = this.checking ? this.chosen : this.confirm;
+    if (!rows.length || !r.copyBatch || r.batch) return;
+    this.confirm = [];
+    r.run(() => r.copyBatch!.run(this.checking, rows));
+  }
+
+  @Builder
+  entry(row: Download) {
+    Row({ space: 12 }) {
+      Cover({ book: row.item, radius: 9 }).width(43).height(43)
+      Column({ space: 4 }) {
+        Text(row.item.title).fontSize(16).fontColor(r.p.ink).fontWeight(500).maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
+        caption({ text: humanBytes(row.bytes) + ' · ' + progress(row, this.now), color: r.p.muted, size: 13 })
+      }.alignItems(HorizontalAlign.Start).layoutWeight(1)
+      glyph({ icon: this.selected.has(row.item.item_id) ? $r('app.media.ic_check_circle_filled') :
+        $r('app.media.ic_radio_button_unchecked'), color: this.selected.has(row.item.item_id) ? r.p.primary : r.p.muted })
+    }.width('100%').padding({ top: 8, bottom: 8 }).accessibilityGroup(true)
+      .accessibilityText(row.item.title + (this.selected.has(row.item.item_id) ? '，已选' : '，未选'))
+      .onClick(() => {
+        if (this.selected.has(row.item.item_id)) this.selected.delete(row.item.item_id);
+        else this.selected.add(row.item.item_id);
+      })
+  }
+
+  @Builder
+  selection() {
+    caption({ text: !this.checking ? '跳过播放和下载中的书籍，保留收听记录。' :
+      r.connected ? '已选中过期和 3 天内到期的书。' : '需要联网复核。离线时，原许可在到期前仍然有效。', color: r.p.muted })
+    Row() {
+      Text('已选 ' + this.chosen.length + ' 本 · ' + this.bytes(this.chosen)).fontSize(16).fontWeight(500)
+        .fontColor(r.p.ink).layoutWeight(1)
+      link({ label: this.chosen.length === this.options.length ? '取消全选' : '全选', tap: () => {
+        this.selected = this.chosen.length === this.options.length ? new Set<string>() :
+          new Set(this.options.map((v: Download) => v.item.item_id));
+      } })
+    }.width('100%')
+    ForEach(this.options.slice(0, this.shown), (row: Download) => {
+      this.entry(row)
+    }, (v: Download) => v.item.item_id + '/' + v.version + '/' + v.checked + '/' + v.updated + '/' + v.status)
+    if (this.shown < this.options.length) {
+      link({ label: '加载更多', tap: () => { this.shown += 36; } })
+    }
+    Button(this.checking ? '复核许可' : '移除所选下载').width('100%').height(48).fontSize(16).margin({ top: 13 })
+      .backgroundColor(this.checking ? r.p.primary : r.p.danger).fontColor(this.checking ? r.p.onPrimary : '#FFFFFF')
+      .enabled(this.chosen.length > 0 && (!this.checking || r.connected))
+      .onClick(() => {
+        if (this.checking) this.start();
+        else this.confirm = this.chosen.slice();
+      })
+  }
+
+  build() {
+    if (this.confirm.length) {
+      ConfirmSheet({ title: '移除所选下载', label: '确认移除',
+        description: '将从此设备移除 ' + this.confirm.length + ' 本书，约 ' + this.bytes(this.confirm) +
+          '。书库原件、收听进度和书签均保留。', dismiss: () => { this.confirm = []; }, confirm: () => this.start() })
+    } else {
+      ReaderSheet({ title: this.checking ? '复核离线许可' : '整理下载空间', dismiss: () => this.close() }) {
+        if (r.batch) {
+          if (r.batch.result) {
+            Text(r.batch.result).fontColor(r.p.ink).fontSize(17).fontWeight(600).margin(12)
+            ForEach(r.batch.issues, (problem: string) => {
+              Text(problem).fontSize(14).fontColor(r.p.danger).width('100%').padding(8)
+            }, (_v: string, i: number) => String(i))
+            Button('完成').height(48).fontSize(16).width('100%').backgroundColor(r.p.primary).fontColor(r.p.onPrimary)
+              .margin({ top: 14 }).onClick(() => this.close())
+          } else {
+            Text(this.checking ? '正在向服务器复核' : '正在移除本机下载').fontColor(r.p.ink).fontSize(17).fontWeight(600).margin(12)
+            progressLine({ at: r.batch.done, total: r.batch.total, p: r.p })
+            Row().height(12)
+            caption({ text: r.batch.done + ' / ' + r.batch.total + ' 本', color: r.p.muted })
+            link({ label: r.batch.stopping ? '将在当前书籍处理完后停止' : '停止后续处理', tap: () => r.copyBatch?.stop() })
+          }
+        } else if (!this.options.length) {
+          hint({ title: this.checking ? '暂无已下载的书籍' : '没有可整理的书籍',
+            message: this.checking ? '' : '会自动跳过当前播放和下载中的书。' })
+        } else {
+          this.selection()
+        }
+      }
+    }
+  }
+}
+
 @ComponentV2
 export struct DownloadCenter {
   @Param embedded: boolean = false;
@@ -165,25 +281,42 @@ export struct DownloadCenter {
       }
       List({ space: 10 }) {
         ListItem() { this.status() }
-        if (r.copies.length) {
+        if (r.copies.length || r.batch) {
           ListItem() {
             Row() {
-              if (r.copies.some((v: Download) => incomplete(v))) {
-                link({ label: '全部暂停', tap: () => {
-                  for (const row of r.copies) if (incomplete(row)) r.downloads?.pause(row.item.item_id);
-                } })
-              }
-              if (r.copies.some((v: Download) => v.status === 'paused')) {
-                link({ label: '全部继续', tap: () => {
-                  for (const row of r.copies) if (row.status === 'paused') r.downloads?.resume(row.item.item_id);
-                } })
-              }
-              if (r.copies.some((v: Download) => expired(v, this.now))) {
-                link({ label: '清理过期', tap: () => { r.panel = 'clearExpired'; } })
+              if (r.batch) {
+                link({ label: r.batch.result ? '查看结果' : '查看进度',
+                  tap: () => { r.panel = r.batch?.checking ? 'reviewCopies' : 'organizeCopies'; } })
+              } else {
+                if (r.copies.some((v: Download) => v.status === 'ready')) {
+                  link({ label: '复核许可', tap: () => { r.panel = 'reviewCopies'; } })
+                }
+                link({ label: '整理空间', tap: () => { r.panel = 'organizeCopies'; } })
               }
               Blank()
               action({ icon: $r('app.media.ic_sort'), label: '下载排序', color: r.p.primary, tap: () => { r.panel = 'downloadSort'; } })
             }.width('100%')
+          }
+        }
+        if (r.copies.length) {
+          if (r.copies.some((v: Download) => incomplete(v) || v.status === 'paused' || expired(v, this.now))) {
+            ListItem() {
+              Row() {
+                if (r.copies.some((v: Download) => incomplete(v))) {
+                  link({ label: '全部暂停', tap: () => {
+                    for (const row of r.copies) if (incomplete(row)) r.downloads?.pause(row.item.item_id);
+                  } })
+                }
+                if (r.copies.some((v: Download) => v.status === 'paused')) {
+                  link({ label: '全部继续', tap: () => {
+                    for (const row of r.copies) if (row.status === 'paused') r.downloads?.resume(row.item.item_id);
+                  } })
+                }
+                if (r.copies.some((v: Download) => expired(v, this.now))) {
+                  link({ label: '清理过期', tap: () => { r.panel = 'clearExpired'; } })
+                }
+              }.width('100%')
+            }
           }
           ListItem() {
             Scroll() {
@@ -249,7 +382,9 @@ function start(book: Book): void {
 
 @Builder
 export function downloadDialogs() {
-  if (r.panel === 'download' && r.editingBook) {
+  if (r.panel === 'reviewCopies' || r.panel === 'organizeCopies') {
+    ManageCopies({ checking: r.panel === 'reviewCopies' })
+  } else if (r.panel === 'download' && r.editingBook) {
     ConfirmSheet({ title: '下载整书', label: '开始下载', danger: false,
       description: '《' + r.editingBook.title + '》 · ' + (r.editingBook.timeline?.tracks.length ?? 0) + ' 轨\n' +
         (r.prefs.wifiOnly ? '仅在 Wi-Fi 下下载。' : '允许使用移动流量下载。') + '下载前会检查授权和本机空间。',

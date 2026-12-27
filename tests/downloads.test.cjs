@@ -245,3 +245,71 @@ test('dismissing the download chooser stops subsequent album fetches', async () 
   }, () => signal.cancel()), /已取消/)
   assert.equal(checked, 3)
 })
+
+const { CopyBatch, candidates, due } = require('../.cache/tests/CopyBatch')
+function row(name, status='ready', size=100) {
+  return {item:{item_id:name,title:name}, version:'v1', updated:1, status, bytes:size, total:size, done:1, count:1,
+    expires:Date.now()+86400000,checked:Date.now()}
+}
+
+test('storage cleanup excludes playing and running titles, then rechecks each row before deletion', async () => {
+  const rows = [row('one'),row('two','failed',300),row('three'),row('four','running'),row('five','queued')]
+  assert.deepEqual(candidates(rows, false, 'one').map(x=>x.item.item_id), ['two','three'])
+  assert.deepEqual(candidates(rows, true, 'one').map(x=>x.item.item_id), ['one','three'])
+  assert.ok(due(rows[0], Date.now()))
+  const removed = []
+  const files = { find:id=>id==='three'?{...rows[2],updated:2}:rows.find(b=>b.item.item_id===id),
+    remove:async id=>removed.push(id) }
+  const task = new CopyBatch(files, () => 'one')
+  let state
+  task.onChange = b => {state=b}
+  await task.run(false, rows)
+  assert.deepEqual(removed,['two'])
+  assert.equal(state.done,5)
+  assert.equal(state.issues.length,4)
+  assert.match(state.result, /已移除 1 本，约 300 B/)
+  task.reset()
+  assert.equal(state, undefined)
+})
+
+test('batch review bounds a stalled request, reports remaining books and can be stopped between rows', async () => {
+  const rows = [row('one'), row('two'), row('three')]
+  const called = []
+  const files = {
+    network: () => 'wifi',
+    find: id => rows.find(b => b.item.item_id===id),
+    review(id, signal) {
+      called.push(id)
+      if (id==='one') return new Promise(()=>{})
+      return Promise.resolve(rows[1])
+    }
+  }
+  const task = new CopyBatch(files, () => undefined, 15)
+  let state
+  task.onChange = next => {
+    state = next
+    if (next.done === 2 && !next.stopping) task.stop()
+  }
+  await task.run(true,rows)
+  assert.deepEqual(called, ['one','two'])
+  assert.equal(state.done,2)
+  assert.equal(state.total,3)
+  assert.match(state.issues[0], /复核超时/)
+  assert.match(state.result, /1 本许可可用，1 本未处理，1 本需处理/)
+})
+
+test('account switch cancels active checks and publishes no results to the new account', async () => {
+  const rows = [row('one'),row('two')]
+  let cancelled = 0, reports = 0
+  const files = {
+    network: () => 'wifi', find: id => rows.find(b => b.item.item_id===id),
+    review: (_id, signal) => new Promise(()=>{signal.listen(()=>cancelled++)})
+  }
+  const task = new CopyBatch(files, () => undefined)
+  task.onChange = () => reports++
+  const run = task.run(true,rows)
+  task.close()
+  await run
+  assert.equal(reports,1)
+  assert.equal(cancelled,1)
+})

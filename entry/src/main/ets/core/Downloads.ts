@@ -553,6 +553,7 @@ export class Downloads {
         throw new ApiError(403, 'DOWNLOAD_DENIED', '下载授权失效或音频版本已变化');
       }
       const manifest = await this.client.get<Manifest>(manifestPath(item, row.version), signal);
+      signal?.check();
       if (!current()) throw new Error(unavailable);
       const now = Date.now();
       checkManifest(manifest, item, row.version, now);
@@ -567,7 +568,7 @@ export class Downloads {
       this.writePackage(row, { book, manifest });
       return row;
     } catch (e) {
-      if (current() && blocked(e)) {
+      if (!signal?.stopped && current() && blocked(e)) {
         this.invalidate(item);
         this.save({ ...row, status: 'denied', message: '离线授权失效，请重新验证' });
       }

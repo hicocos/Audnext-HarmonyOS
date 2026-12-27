@@ -1,4 +1,5 @@
 import { Download, Downloads, validCopy } from '../core/Downloads';
+import { BatchState, CopyBatch } from '../core/CopyBatch';
 import { PageName, PanelName } from '../core/Navigation';
 import { BookLink } from '../core/Sharing';
 import { SleepRecord } from '../core/Practice';
@@ -59,6 +60,8 @@ export class Reader {
   @Trace rememberSleep: boolean = true;
   @Trace sleepRecord?: SleepRecord;
   @Trace copies: Download[] = [];
+  @Trace batch?: BatchState;
+  copyBatch?: CopyBatch;
   @Trace grants: Map<string, DownloadGrant> = new Map();
   private grantSerial = 0;
   private latestGrant = new Map<string, number>();
@@ -417,13 +420,23 @@ export class Reader {
     };
     const downloads = new Downloads(client, this.db, this.platform, files, commands, sync);
     this.downloads = downloads;
+    this.copyBatch = new CopyBatch(downloads, () => this.audio.book?.item_id);
+    this.copyBatch.onChange = (next?: BatchState) => {
+      if (this.downloads !== downloads || this.closing) return;
+      this.batch = next;
+      this.ensureShelf();
+      if (next?.result) this.message(next.result);
+    };
     this.connected = networkType() !== 'offline';
     downloads.network = () => networkType();
     sync.online = () => this.connected;
     downloads.onChange = () => {
       if (this.downloads !== downloads) return;
       this.copies = downloads.list();
-      if (!this.showDownloads && this.shelf === 3) this.shelf = 0;
+      for (const row of this.copies) {
+        if (row.status === 'denied' && this.grants.has(row.item.item_id)) this.grants.delete(row.item.item_id);
+      }
+      this.ensureShelf();
     };
     downloads.onMessage = (text: string) => {
       if (this.downloads === downloads) this.message(text);
@@ -605,6 +618,9 @@ export class Reader {
   private async releaseAccount(logout: boolean, keepActive: boolean): Promise<void> {
     const client = this.client;
     if (client) client.onExpired = undefined;
+    this.copyBatch?.close();
+    this.copyBatch = undefined;
+    this.batch = undefined;
     try {
       const paused = this.downloads?.stop().catch(() => {});
       await this.player?.stop().catch(() => {});
@@ -832,6 +848,7 @@ export class Reader {
     if (this.busy || this.closing) return true;
     if (this.panel) {
       if (this.panel === 'sharedSite') this.incoming = undefined;
+      if (this.panel === 'reviewCopies' || this.panel === 'organizeCopies') this.copyBatch?.reset();
       this.panel = '';
     }
     else if (this.expanded) this.expanded = false;
@@ -890,7 +907,7 @@ export class Reader {
   }
 
   get showDownloads(): boolean {
-    return this.mayDownload || this.copies.length > 0;
+    return this.mayDownload || this.copies.length > 0 || !!this.batch;
   }
 
   private clearGrants(): void {
