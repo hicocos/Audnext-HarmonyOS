@@ -61,8 +61,10 @@ export class Books {
   private readingToday = false;
   private lastSummary = 0;
   private homeId: number = 0;
+  private recentId: number = 0;
   private discoverId: number = 0;
   private shelfId: number = 0;
+  private shelfEdits?: Set<string>;
 
   constructor(client: Client, profile: Profile, db: Store, journal: Journal) {
     this.api = client;
@@ -169,6 +171,7 @@ export class Books {
 
   async refreshHome(): Promise<void> {
     const id = ++this.homeId;
+    const read = ++this.recentId;
     this.refreshToday(true);
     this.history = this.journal.history(48);
     this.busy = true;
@@ -189,9 +192,9 @@ export class Books {
       }
     });
     const listening = this.api.get<Page<Entry>>(recent).then((page: Page<Entry>) => {
-      if (id === this.homeId) this.recent = page.items.map((entry: Entry) => entryBook(entry));
+      if (read === this.recentId) this.recent = page.items.map((entry: Entry) => entryBook(entry));
     }).catch((e: Error) => {
-      if (id !== this.homeId) return;
+      if (read !== this.recentId) return;
       if (e instanceof ApiError && [403, 401].includes(e.status)) this.recent = [];
       this.error = explain(e);
     });
@@ -200,10 +203,10 @@ export class Books {
   }
 
   async moreRecent(): Promise<void> {
-    const id = this.homeId;
+    const id = ++this.recentId;
     const path = 'me/continue' + params({ 'library_id': this.library, 'limit': '60', 'preview': 'true' });
     const entries = await allPages<Entry>(this.api, path);
-    if (id === this.homeId) this.recent = entries.map((e: Entry) => entryBook(e));
+    if (id === this.recentId) this.recent = entries.map((e: Entry) => entryBook(e));
   }
 
   async notifications(): Promise<void> {
@@ -239,19 +242,33 @@ export class Books {
 
   async shelf(index: number): Promise<void> {
     const id = ++this.shelfId;
+    const edits = new Set<string>();
+    this.shelfEdits = index === 1 ? edits : undefined;
     this.shelfError = '';
     this.loadingShelf = true;
     try {
       if (index === 0) await this.moreRecent();
       if (index === 1) {
         const books = await favorites(this.api);
-        if (id === this.shelfId) this.favoriteBooks = books;
+        if (id !== this.shelfId) return;
+        // Reconcile the full remote list, but keep any changes confirmed
+        // while its pages were loading and don't flicker pending buttons.
+        const latest = this.favoriteBooks.filter((v: Book) => edits.has(v.item_id));
+        this.favoriteBooks = latest.concat(books.filter((v: Book) => !edits.has(v.item_id)));
+        const state = new Map<string, boolean>();
+        this.favoritesMap.forEach((_v: boolean, key: string) => { state.set(key, false); });
+        this.favoriteBooks.forEach((v: Book) => { state.set(v.item_id, true); });
+        this.favoriteBusy.forEach((key: string) => { state.set(key, !!this.favoritesMap.get(key)); });
+        this.favoritesMap = state;
       }
       if (index === 2) await this.lists();
     } catch (e) {
       if (id === this.shelfId) this.shelfError = explain(e as Error);
     } finally {
-      if (id === this.shelfId) this.loadingShelf = false;
+      if (id === this.shelfId) {
+        this.loadingShelf = false;
+        this.shelfEdits = undefined;
+      }
     }
   }
 
@@ -267,6 +284,7 @@ export class Books {
     this.favoritesMap.set(id, !before);
     try {
       await this.api.json<Object>(before ? 'DELETE' : 'PUT', 'me/shelf/' + id);
+      this.shelfEdits?.add(id);
       const keep = this.favoriteBooks.filter((it: Book) => it.item_id !== id);
       this.favoriteBooks = before ? keep : [book].concat(keep);
       return !before;
@@ -334,6 +352,7 @@ export class Books {
     if (!book.recent_revision) throw new Error('请刷新最近在听后重试');
     await this.api.json<Object>('DELETE', 'me/recent/' + safeId(book.item_id) +
       '?shelf=in_progress&revision=' + book.recent_revision);
+    this.recentId++;
     this.recent = this.recent.filter((v: Book) => v.item_id !== book.item_id);
   }
 
