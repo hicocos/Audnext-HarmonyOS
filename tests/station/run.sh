@@ -23,7 +23,8 @@ function cleanup_local_station() {
 }
 trap cleanup_local_station EXIT
 trap 'exit 130' INT TERM
-commit=eaf6f25421d52491d3d2f9fb5659ea02ffc283df
+# The commit referenced by the annotated v0.2.3 tag, not the tag object's ID.
+commit=2454f1a33207932908b882de2e915dc67b21508d
 mkdir -p "$workspace/library/Currents" "$workspace/deploy/docker"
 for file in compose.yaml deploy/postgresql.conf; do
   if [[ -n "${AUDNEXT_SOURCE:-}" ]]; then
