@@ -200,7 +200,7 @@ test('system pages follow chapters and the current track order, rejecting stale 
   const picks = []
   const player = {orderVersion:1, snapshot:state, clock:{data:{media_version_id:'v'},
     sections:Array.from({length:1000},(_,i)=>({title:String(i),start_ms:i*1000}))},
-    seekChapter:at=>picks.push(at),play:()=>picks.push('play'),selectQueue:index=>picks.push(index),
+    seekChapter:at=>picks.push(at),play:()=>picks.push('play'),selectQueue:(index,exact)=>picks.push([index,exact]),
     queuedItem:i=>({title:'单集 '+i,album:'潮汐'})}
   const first = list.current(player,state)
   assert.equal(first.rows.length,50)
@@ -219,5 +219,5 @@ test('system pages follow chapters and the current track order, rejecting stale 
   list.select(player,tracks.rows[2].id)
   player.orderVersion++
   list.select(player,tracks.rows[0].id)
-  assert.deepEqual(picks,[2000,'play',2])
+  assert.deepEqual(picks,[2000,'play',[2,true]])
 })

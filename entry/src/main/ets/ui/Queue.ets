@@ -58,7 +58,7 @@ export struct QueueDirectory {
       .backgroundColor(index === this.current ? r.p.selected : Color.Transparent)
       .accessibilityGroup(true).onClick(() => {
         r.panel = '';
-        r.player?.selectQueue(index);
+        r.player?.selectQueue(index, true);
       })
   }
 

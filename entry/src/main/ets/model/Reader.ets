@@ -1408,15 +1408,16 @@ export class Reader {
 
   expand(start: boolean): void {
     const lead = this.lead();
-    if (!lead && !this.audio.error) {
+    if (!lead && !this.audio.error && !this.player?.requestedItem) {
       this.go('find');
       return;
     }
     this.panel = '';
     this.expanded = true;
     this.bars();
-    if (!this.audio.book && lead && !this.audio.error) this.player?.open(lead.item_id, undefined, start);
-    else if (start && !this.audio.playing && !this.audio.loading) this.player?.play();
+    if (!this.audio.book && lead && !this.audio.error && !this.player?.requestedItem) {
+      this.player?.open(lead.item_id, undefined, start);
+    } else if (start && !this.audio.playing && !this.audio.loading) this.player?.play();
   }
 
   play(book: Book, at?: number, chapterStart: boolean = false): void {

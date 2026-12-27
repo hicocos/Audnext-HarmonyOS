@@ -762,6 +762,11 @@ test('favorite transitions recheck membership, respect exact picks and never pla
   await player.playQueue(entries)
   assert.equal(player.snapshot.queueIndex,1)
   assert.equal(calls,2)
+  await player.selectQueue(0,true)
+  assert.match(player.snapshot.error,/已移除/)
+  assert.equal(player.snapshot.book,undefined)
+  assert.equal(player.clock,undefined)
+  assert.equal(output.sources.length,1)
   saved = ['one','two']
   await player.playQueue(entries)
   player.sleep(0,2)
@@ -771,7 +776,7 @@ test('favorite transitions recheck membership, respect exact picks and never pla
   assert.equal(player.snapshot.message,'已听完')
   assert.equal(player.snapshot.timerItems,0)
   assert.equal(output.sources.length,2)
-  assert.equal(calls,4)
+  assert.equal(calls,5)
 })
 
 test('selected collection follows edits at the original end without falling through to an entire album', async () => {
@@ -793,4 +798,21 @@ test('selected collection follows edits at the original end without falling thro
   await player.settled()
   assert.equal(player.snapshot.message,'已听完')
   assert.equal(output.sources.length,2)
+})
+
+test('retrying with a different source preserves a picked point before the first session opens', async () => {
+  const { player, output } = setup()
+  const create = player.api.create.bind(player.api)
+  player.api.create = async () => { throw new Error('原音暂不可用') }
+  await player.open('book', 73000, true, 'online', 'v1')
+  assert.match(player.snapshot.error, /原音/)
+  assert.equal(player.requestedItem, 'book')
+  assert.equal(player.snapshot.chapter, undefined)
+  player.api.create = create
+  player.preference = 'hls'
+  await player.switchSource('online')
+  assert.equal(player.snapshot.position, 73000)
+  assert.equal(output.sources[0].offset, 13000)
+  await player.stop()
+  assert.equal(player.requestedItem, '')
 })

@@ -5,6 +5,7 @@ import { SoundBars } from './SoundLight';
 import { Book, Chapter, Bookmark, people } from '../core/Models';
 import { clock, clamp, percent } from '../core/Timeline';
 import { NowPlaying } from '../core/Player';
+import { subtitleKey } from '../core/TimedText';
 import { r } from '../model/Reader';
 import { action, alpha, Backdrop, Glass, glyph } from './Theme';
 import { effectLabel } from '../core/AudioSettings';
@@ -47,6 +48,11 @@ export struct ListeningPage {
   @Local preview: number = -1;
   @Local span: number = 0;
   @Local controlsWidth: number = 360;
+  @Local controlsHeight: number = 0;
+  @Local hasCaptions: boolean = false;
+  @Local chapterMarks: Bookmark[] = [];
+  @Local dots: Bookmark[] = [];
+  private dragChapter = '';
   @Local tones?: JacketLight;
   @Local marks: Bookmark[] = [];
   @Local feedback: string = '';
@@ -55,6 +61,7 @@ export struct ListeningPage {
 
   aboutToAppear(): void {
     this.update();
+    this.captionStatus();
   }
 
   aboutToDisappear(): void {
@@ -65,6 +72,27 @@ export struct ListeningPage {
   @Computed
   get current(): string {
     return (this.state.book?.item_id ?? '') + '/' + (this.state.book?.media_version_id ?? '') + '/' + r.foregroundId;
+  }
+
+  @Computed
+  get captionTarget(): string {
+    const count = r.books?.subtitleLines;
+    if (!count || !this.state.book?.media_version_id) return '';
+    return this.current + '/' + count + '/' + (r.player?.clock?.track(this.state.position).track_id ?? '');
+  }
+
+  @Monitor('captionTarget')
+  captionStatus(): void {
+    this.hasCaptions = false;
+    const book = this.state.book;
+    const time = r.player?.clock;
+    if (!this.captionTarget || !book || !time || !r.books || !r.client ||
+      book.media_version_id !== time.data.media_version_id) return;
+    try {
+      const id = subtitleKey(book);
+      const single = r.db?.read<boolean>(r.client.owner, 'subtitleMode', id);
+      this.hasCaptions = r.books.subtitles.has(single ? subtitleKey(book, time.track(this.state.position)) : id);
+    } catch {} // The subtitle sheet can still explain any unreadable local copy.
   }
 
   @Computed
@@ -95,6 +123,7 @@ export struct ListeningPage {
   }
 
   private jump(forward: boolean): void {
+    if (this.state.error || this.state.message === '已听完') return;
     const seconds = forward ? r.prefs.forward : r.prefs.back;
     this.feedback = (forward ? '快进 ' : '后退 ') + seconds + ' 秒';
     clearTimeout(this.timer);
@@ -112,8 +141,12 @@ export struct ListeningPage {
     return this.state.playing ? '正在收听' : this.state.requested ? '正在缓冲' : '已暂停';
   }
 
+  private get fontScale(): number {
+    return r.prefs.font ? r.prefs.font / 100 : r.context?.config.fontSizeScale ?? 1;
+  }
+
   private get compact(): boolean {
-    return this.embedded || r.tabletop || r.height - r.top - r.bottom < 670;
+    return this.embedded || r.tabletop || this.fontScale > 1.2 || r.height - r.top - r.bottom < 670;
   }
 
   private get shortPanel(): boolean {
@@ -146,7 +179,9 @@ export struct ListeningPage {
     const extra = (r.width < 312 ? 48 : 0) + (this.state.error ? 63 : 0) +
       (this.state.timerEnd || this.state.timerAt || this.state.timerItems ? 32 : 0) +
       (this.state.repeatA >= 0 ? 36 : 0);
-    return Math.max(105, Math.min(r.width * 0.68, available * 0.46, available - (this.compact ? 342 : 390) - extra, 370));
+    const panel = this.controlsHeight ? this.controlsHeight + (this.compact ? 47 : 58) :
+      (this.compact ? 342 : 390) + extra + Math.max(0, this.fontScale - 1) * 105;
+    return Math.max(100, Math.min(r.width * 0.68, available * 0.46, available - panel, 370));
   }
 
   @Builder
@@ -187,6 +222,13 @@ export struct ListeningPage {
       if (r.prefs.bedtime) {
         Row().width('100%').height('100%').borderRadius(21).backgroundColor('#73000000')
       }
+      if (this.hasCaptions) {
+        Stack() {
+          action({ icon: $r('app.media.ic_subtitles'), color: '#FFFFFF', label: '打开字幕跟读', size: 22,
+            tap: () => r.go('captions', $$.book.item_id, $$.book.title) })
+        }.width(46).height(46).borderRadius(24).backgroundColor('#99000000')
+          .translate({ x: this.side * 0.5 - 30, y: this.side * 0.5 - 30 })
+      }
       if (this.feedback) {
         Text(this.feedback).fontColor('#FFFFFF').fontSize(15).fontWeight(600)
           .padding({ top: 11, bottom: 11, left: 18, right: 18 }).borderRadius(28).backgroundColor('#AD000000')
@@ -197,9 +239,11 @@ export struct ListeningPage {
       .accessibilityText($$.book.title + '封面')
       .gesture(GestureGroup(GestureMode.Exclusive,
         LongPressGesture({ repeat: false }).onAction(() => {
-          if (!r.prefs.gestures) return;
-          const at = r.player?.clock?.point(this.state.position);
-          if (at) r.mark($$.book, at);
+          const time = r.player?.clock;
+          if (!r.prefs.gestures || this.state.error || !time || r.audio.book?.item_id !== $$.book.item_id ||
+            time.data.media_version_id !== $$.book.media_version_id || r.player?.selecting) return;
+          r.mark($$.book, time.point(this.state.position));
+          r.run(() => r.saveMark(''));
         }),
         TapGesture({ count: 2 }).onAction((e: GestureEvent) => {
           if (!r.prefs.gestures) return;
@@ -221,11 +265,36 @@ export struct ListeningPage {
   }
 
   @Computed
-  get chapterMarks(): Bookmark[] {
+  get chapterRange(): string {
     const chapter = this.state.chapter;
-    if (!chapter) return [];
-    return this.marks.filter((mark: Bookmark) => mark.position.media_version_id === this.state.book?.media_version_id &&
-      mark.position.book_ms >= chapter.start_ms && mark.position.book_ms < chapter.end_ms);
+    return chapter ? this.current + '/' + chapter.start_ms + '/' + chapter.end_ms : '';
+  }
+
+  @Monitor('chapterRange')
+  resetDrag(): void { this.preview = -1; }
+
+  // A time tick should move only the thumb. Rebuild the marker positions on a
+  // chapter or bookmark change, merging dots within one of 360 slots.
+  @Monitor('marks', 'chapterRange')
+  markPositions(): void {
+    const chapter = this.state.chapter;
+    const version = this.state.book?.media_version_id;
+    const marks: Bookmark[] = [];
+    const dots: Bookmark[] = [];
+    const seen = new Set<number>();
+    if (chapter) {
+      for (const mark of this.marks) {
+        const at = mark.position.book_ms;
+        if (mark.position.media_version_id !== version || at < chapter.start_ms || at >= chapter.end_ms) continue;
+        marks.push(mark);
+        const cell = Math.round((at - chapter.start_ms) * 360 / (chapter.end_ms - chapter.start_ms));
+        if (seen.has(cell)) continue;
+        seen.add(cell);
+        dots.push(mark);
+      }
+    }
+    this.chapterMarks = marks;
+    this.dots = dots;
   }
 
   @Computed
@@ -251,13 +320,13 @@ export struct ListeningPage {
 
   private detail(c: Chapter): string {
     if (this.near) return '书签 ' + clock(this.near.position.book_ms) + '  ·  ' + this.near.note.replace(/\n/g, ' ');
-    if (this.preview >= 0) return '定位到 ' + clock(this.at(c) - c.start_ms) +
+    if (this.preview >= 0) return '定位到 ' + clock(this.at(c) - (this.state.singleTrack ? c.start_ms : 0)) +
       (this.state.singleTrack ? '' : '  ·  全书 ' + percent(this.at(c), this.state.duration));
     if (this.state.singleTrack) return this.selectionName() + ' · ' + (this.state.queueIndex + 1) + ' / ' + this.state.queueSize;
     const prefix = this.state.total <= 1 ? '' : this.state.index < 0 ? '全 ' + this.state.total + ' 章  ·  ' :
       this.compact ? (this.state.index + 1) + '/' + this.state.total + ' 章 · ' :
       '第 ' + (this.state.index + 1) + ' / ' + this.state.total + ' 章  ·  ';
-    return prefix + '已听 ' + percent(this.at(c), this.state.duration);
+    return prefix + (this.fontScale > 1.2 ? '' : '已听 ') + percent(this.at(c), this.state.duration);
   }
 
   @Builder
@@ -265,10 +334,10 @@ export struct ListeningPage {
     Stack({ alignContent: Alignment.Start }) {
       Row().height(7).width('100%').backgroundColor(alpha(r.pp.primary, 0.24)).borderRadius(6)
       Row().height(7).width(this.span * this.ratio($$.c)).backgroundColor(r.pp.primary).borderRadius(6)
-      ForEach(this.chapterMarks, (m: Bookmark) => {
+      ForEach(this.dots, (m: Bookmark) => {
         Circle().width(5).height(5).fill(r.pp.onPrimary)
           .translate({ x: (this.span - 5) * (m.position.book_ms - $$.c.start_ms) / ($$.c.end_ms - $$.c.start_ms) })
-      }, (m: Bookmark) => m.bookmark_id)
+      }, (m: Bookmark) => m.bookmark_id + '/' + m.position.book_ms)
       Stack() {
         Row().height(11).width(3).borderRadius(3).backgroundColor(this.near ? r.pp.orange : r.pp.primary)
       }.width(28).height(21).attributeModifier(new Glass(r.pp, 16, alpha(r.pp.surface, 0.68), 5))
@@ -278,7 +347,10 @@ export struct ListeningPage {
         .width('100%').height(48).blockSize({ width: 28, height: 21 })
         .opacity(0.001).accessibilityText((this.state.singleTrack ? '本条音频播放进度 ' : '本章播放进度 ') + clock(this.at($$.c) - $$.c.start_ms))
         .onChange((value: number, mode: SliderChangeMode) => {
+          if (mode === SliderChangeMode.Begin) this.dragChapter = this.chapterRange;
+          if (mode !== SliderChangeMode.Click && this.dragChapter !== this.chapterRange) return;
           if (mode === SliderChangeMode.End || mode === SliderChangeMode.Click) {
+            this.dragChapter = '';
             const at = Math.min($$.c.end_ms - 1, $$.c.start_ms +
               Math.floor(($$.c.end_ms - $$.c.start_ms) * value / 10000));
             if (at !== undefined) r.player?.seek(at);
@@ -360,6 +432,9 @@ export struct ListeningPage {
             .margin({ top: this.shortPanel ? 1 : 7 }).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
             .accessibilityDescription('切换播放来源').onClick(() => { r.panel = 'source'; })
         }
+        if (this.state.localOnly) {
+          Text('仅记录本机进度').fontSize(13).fontColor(r.pp.orange).padding(4).onClick(() => r.go('sync'))
+        }
         if (this.state.timerAt || this.state.timerEnd || this.state.timerItems) {
           Text(this.state.timerAt ? '定时 · ' + clock(r.seconds * 1000) :
             this.state.timerItems ? '听完 ' + this.state.timerItems + ' 条后暂停' :
@@ -373,8 +448,11 @@ export struct ListeningPage {
             .fontSize(14).fontColor(r.pp.primary).padding(5).onClick(() => { r.panel = 'repeat'; })
         }
         if (this.state.error) {
-          Text(this.state.error).fontSize(14).fontColor(r.pp.danger).maxLines(3).textAlign(TextAlign.Center)
-            .padding(5).onClick(() => { r.panel = 'source'; })
+          Text(this.state.error).fontSize(14).fontColor(r.pp.danger).maxLines(3).textAlign(TextAlign.Center).padding(5)
+          this.recovery(true)
+        } else if (this.state.message === '已听完') {
+          Text(this.state.singleTrack ? this.selectionName() === '书单选集' ? '本集已播完' : '收藏音频已播完' : '已播放完毕')
+            .fontSize(14).fontColor(r.pp.primary).padding(4)
         }
         Row().height(this.compact ? 6 : 15)
         this.seekBar({ c: $$.c })
@@ -440,7 +518,9 @@ export struct ListeningPage {
           Stack() {
             this.jacket({ book: $$.book })
           }.width('100%').constraintSize({ minHeight: this.side + 30 }).layoutWeight(1)
-          this.controls({ c: $$.chapter })
+          Column() {
+            this.controls({ c: $$.chapter })
+          }.width('100%').onAreaChange((_old: Area, area: Area) => { this.controlsHeight = Number(area.height); })
         }.width('100%').constraintSize({ minHeight: r.height - r.top - r.bottom - 60 })
           .padding({ left: 8, right: 8, top: 6, bottom: 14 }).justifyContent(FlexAlign.SpaceBetween)
       }.width('100%').layoutWeight(1).scrollBar(BarState.Off).edgeEffect(EdgeEffect.None)
@@ -484,12 +564,68 @@ export struct ListeningPage {
     Row().height(10)
   }
 
+  private stopSession(): void {
+    if (r.expanded) r.back();
+    r.player?.stop();
+  }
+
+  private transcode(): void {
+    const player = r.player;
+    if (!player || !player.requestedItem || player.selecting || !this.state.error) return;
+    r.run(async () => {
+      r.settings(p => { p.playback = 'hls'; });
+      await player.switchSource('online');
+    });
+  }
+
+  @Builder
+  recovery(hasTimeline: boolean) {
+    Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.Center }) {
+      if (this.state.book && r.local(this.state.book.item_id)) {
+        link({ label: '管理下载', tap: () => r.go('downloads'), color: r.pp.primary })
+      }
+      if (hasTimeline && !r.player?.selecting) {
+        link({ label: '切换播放方式', tap: () => { r.panel = 'source'; }, color: r.pp.primary })
+      }
+      link({ label: '检查连接', tap: () => r.go('connection', r.player?.requestedItem ?? ''), color: r.pp.primary })
+      if (!hasTimeline) {
+        link({ label: '进度同步', tap: () => r.go('sync'), color: r.pp.primary })
+        if (r.connected && !r.player?.selecting) {
+          link({ label: '改用转码', tap: () => this.transcode(), color: r.pp.primary })
+        }
+      } else if (this.state.book) {
+        link({ label: '反馈问题', tap: () => r.go('feedback', r.player?.requestedItem ?? '', this.state.book?.title ?? ''),
+          color: r.pp.primary })
+      }
+    }.width('100%')
+  }
+
   @Builder
   unavailable() {
-    Column() {
-      hint({ title: '暂时无法播放', message: this.state.error, icon: $r('app.media.ic_headset_off') })
-      link({ label: '重试', tap: () => { r.player?.play(); } })
-    }.width('100%')
+    Scroll() {
+      Column() {
+        if (this.state.error) {
+          hint({ title: '暂时无法播放', message: this.state.error, icon: $r('app.media.ic_headset_off') })
+          link({ label: '重试', tap: () => { r.player?.play(); }, color: r.pp.primary })
+          this.recovery(false)
+        } else if (this.state.message === '已暂停') {
+          Button('继续播放').backgroundColor(r.pp.primary).fontColor(r.pp.onPrimary).margin(32)
+            .onClick(() => { r.player?.play(); })
+        } else if (this.state.loading) {
+          loading({ label: this.state.message || '正在准备音频' })
+          if (this.state.requested) {
+            Button('暂停').backgroundColor(r.pp.selected).fontColor(r.pp.primary).margin(12)
+              .onClick(() => { r.player?.pause(); })
+          }
+        } else {
+          hint({ title: '当前没有播放内容' })
+          link({ label: '去找书', tap: () => r.go('find'), color: r.pp.primary })
+        }
+        if (r.player?.requestedItem) {
+          link({ label: '结束本次播放', tap: () => this.stopSession(), color: r.pp.primary })
+        }
+      }.width('100%').padding(14)
+    }.width('100%').layoutWeight(1).align(Alignment.Top).scrollBar(BarState.Off)
   }
 
   @Builder
@@ -520,10 +656,8 @@ export struct ListeningPage {
             }.width('100%')
           }.width('100%').layoutWeight(1).scrollBar(BarState.Off)
         }
-      } else if (this.state.error) {
-        this.unavailable()
       } else {
-        loading({ label: this.state.message || '正在准备音频' })
+        this.unavailable()
       }
     }.padding({ top: r.top, bottom: r.bottom + 10, left: 17, right: 17 }).width('100%').height('100%')
       .attributeModifier(new Glass(r.pp, r.pp.glass ? 26 : 0, r.pp.clear ? alpha(r.pp.surface, 0.52) : r.pp.surface))
@@ -540,17 +674,8 @@ export struct ListeningPage {
         this.header()
         if (this.state.book && this.state.chapter) {
           this.body({ book: this.state.book, chapter: this.state.chapter })
-        } else if (this.state.error) {
-          this.unavailable()
-        } else if (this.state.message === '已暂停') {
-          Button('继续播放').backgroundColor(r.pp.primary).fontColor(r.pp.onPrimary).margin(32)
-            .onClick(() => { r.player?.play(); })
         } else {
-          loading({ label: this.state.message || '正在准备音频' })
-          if (this.state.requested) {
-            Button('暂停').backgroundColor(r.pp.selected).fontColor(r.pp.primary).margin(12)
-              .onClick(() => { r.player?.pause(); })
-          }
+          this.unavailable()
         }
       }.width('100%').height('100%').constraintSize({ maxWidth: r.verticalFold ? r.width : this.landscape ? 1040 : 520 })
         .padding({ top: r.top, bottom: r.bottom })

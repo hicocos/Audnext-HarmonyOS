@@ -188,6 +188,11 @@ export class SubtitleStore {
     });
   }
 
+  // Only read this small index row for the shortcut on the player cover.
+  has(key: string): boolean {
+    return (this.db.read<IndexEntry>(this.owner, 'subtitles', key)?.length ?? 0) > 0;
+  }
+
   total(): number {
     return this.db.list<IndexEntry>(this.owner, 'subtitles').reduce((v, e) => v + e.length, 0);
   }

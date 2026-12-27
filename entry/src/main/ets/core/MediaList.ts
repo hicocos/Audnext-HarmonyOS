@@ -70,7 +70,7 @@ export class MediaList {
       !this.rows.some(row => row.id === id)) return;
     const index = id - this.base;
     if (state.singleTrack) {
-      player.selectQueue(index);
+      player.selectQueue(index, true);
       return;
     }
     const chapter = player.clock?.sections[index];

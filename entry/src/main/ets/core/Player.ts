@@ -189,6 +189,8 @@ export class Player {
   get skip(): SkipSettings | undefined { return this.active?.skip; }
   get lineup(): QueueItem[] { return this.queue.slice(); }
   get orderVersion(): number { return this.order; }
+  get requestedItem(): string { return this.desired?.itemId ?? ''; }
+  get selecting(): boolean { return !!this.pendingOrder; }
   queuedItem(index: number): QueueItem | undefined { return this.queue[index]; }
 
   private emit(): void {
@@ -390,9 +392,15 @@ export class Player {
   }
 
   switchSource(source: 'offline' | 'online'): Promise<void> {
-    if (!this.desired || !this.now.book) return Promise.resolve();
-    const entry = { ...this.desired, at: this.now.position, source, version: this.now.book.media_version_id };
-    return this.reopen(entry, this.wants || !!this.now.error);
+    const entry = this.desired;
+    if (!entry || this.pendingOrder) return Promise.resolve();
+    const start = this.wants || !!this.now.error;
+    // Until the session actually opens, the UI may have book metadata but no
+    // timeline. Retain the user's bookmark or track instead of pinning it to 0.
+    if (this.now.book?.item_id !== entry.itemId || !this.now.chapter) {
+      return this.openEntry({ ...entry, source }, start);
+    }
+    return this.reopen({ ...entry, at: this.now.position, source, version: this.now.book.media_version_id }, start);
   }
 
   // A timer or a loop belongs to one media timeline. Replacing its decoder or
@@ -405,6 +413,13 @@ export class Player {
       return this.openEntry(entry, start);
     }
     return this.openEntry({ ...entry, at: entry.at ?? this.now.position, version: book.media_version_id }, start, true);
+  }
+
+  private clearTimeline(): void {
+    const timer = this.now.timerAt;
+    this.displayed = undefined;
+    this.now = emptyPlayer();
+    this.now.timerAt = timer;
   }
 
   private openEntry(entry: QueueItem, start: boolean, continuing: boolean = false): Promise<void> {
@@ -420,6 +435,12 @@ export class Player {
       await this.detach();
       if (id !== this.generation) return;
       const selection = this.pendingOrder;
+      // Keep the prior chapter only while resolving an automatic transition:
+      // the last item may have to remain visible when the list ends.
+      if (selection && !selection.advance) {
+        this.clearTimeline();
+        this.now.loading = true;
+      }
       if (selection && entry.source !== 'offline' && this.downloads?.network() !== 'offline') {
         this.now.message = entry.favorite ? '正在核对收藏音频' : '正在读取书单';
         this.emit();
@@ -440,12 +461,7 @@ export class Player {
       }
       const speed = this.speedFor?.(entry.itemId) ?? this.chosenRate;
       this.chosenRate = rateAllowed(speed) ? speed : 1;
-      if (!continuing) {
-        this.displayed = undefined;
-        const timer = this.now.timerAt;
-        this.now = emptyPlayer();
-        this.now.timerAt = timer;
-      }
+      if (selection ? selection.advance : !continuing) this.clearTimeline();
       this.now.speed = this.chosenRate;
       this.now.loading = true;
       this.now.message = '正在恢复进度';

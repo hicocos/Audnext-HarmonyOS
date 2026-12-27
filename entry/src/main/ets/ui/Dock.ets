@@ -20,7 +20,7 @@ export struct Dock {
   @Local held: number = -1;
 
   private open(play: boolean): void {
-    if (r.lead() || r.audio.error) r.expand(play && !r.audio.error);
+    if (r.lead() || r.audio.error || r.player?.requestedItem) r.expand(play && !r.audio.error);
     else r.select(1);
   }
 
