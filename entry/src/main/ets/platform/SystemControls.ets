@@ -7,6 +7,7 @@ import { NowPlaying, Player } from '../core/Player';
 import { people } from '../core/Models';
 import { Artworks } from './Artwork';
 import { rateAllowed } from '../core/AudioSettings';
+import { FavoriteState } from '../core/TrackFavorites';
 
 export class SystemControls {
   private context: common.UIAbilityContext;
@@ -32,6 +33,9 @@ export class SystemControls {
   private position: number = 0;
   private warned: boolean = false;
   changeSpeed?: (speed: number) => void;
+  toggleFavorite?: (assetId: string) => void;
+  private favoriteListener?: (assetId: string) => void;
+  private assetId = '';
 
   constructor(context: common.UIAbilityContext, player: Player, art: Artworks) {
     this.context = context;
@@ -75,10 +79,11 @@ export class SystemControls {
     }
   }
 
-  update(state: NowPlaying): void {
+  update(state: NowPlaying, favorite?: FavoriteState): void {
     if (this.closed) return;
+    this.assetId = favorite?.assetId ?? '';
     const key = [state.book?.item_id ?? '', state.book?.media_version_id, state.chapter?.chapter_id, state.singleTrack,
-      state.index, state.speed, state.playing, state.loading,
+      state.index, state.speed, state.playing, state.loading, this.assetId, favorite?.saved,
       state.error, state.message].join('|');
     const t = Date.now();
     const estimated = this.position + (state.playing && !state.loading ? (t - this.tick) * state.speed : 0);
@@ -87,25 +92,42 @@ export class SystemControls {
     this.last = key;
     this.tick = t;
     this.position = state.position;
-    this.serial = this.serial.then(() => this.apply(state)).catch(() => {
+    this.serial = this.serial.then(() => this.apply(state, favorite)).catch(() => {
       if (this.warned) return;
       this.warned = true;
       this.player.onMessage?.('系统播控或后台任务未启动，切到后台后可能暂停');
     });
   }
 
-  private metadata(state: NowPlaying, pixels?: image.PixelMap): avSession.AVMetadata {
+  private metadata(state: NowPlaying, favorite?: FavoriteState, pixels?: image.PixelMap): avSession.AVMetadata {
     const book = state.book!;
     const track = state.singleTrack ? state.chapter : undefined;
     return {
-      assetId: track ? book.item_id + '/' + track.chapter_id : book.item_id,
+      assetId: favorite?.assetId ?? (track ? book.item_id + '/' + track.chapter_id : book.item_id),
       title: state.chapter?.title || book.title, album: book.title,
       artist: [book.title, people(book, true) || people(book)].filter((s: string) => s.length > 0).join(' · '),
       duration: track ? track.end_ms - track.start_ms : state.duration, mediaImage: pixels
     };
   }
 
-  private async apply(state: NowPlaying): Promise<void> {
+  private bindFavorite(session: avSession.AVSession, enabled: boolean): void {
+    try {
+      if (enabled && !this.favoriteListener) {
+        const listener = (id: string): void => {
+          if (!this.closed && this.session === session && id && id === this.assetId) this.toggleFavorite?.(id);
+        };
+        session.on('toggleFavorite', listener);
+        this.favoriteListener = listener;
+      } else if (!enabled && this.favoriteListener) {
+        session.off('toggleFavorite', this.favoriteListener);
+        this.favoriteListener = undefined;
+      }
+    } catch {
+      // An optional command must not prevent background playback.
+    }
+  }
+
+  private async apply(state: NowPlaying, favorite?: FavoriteState): Promise<void> {
     if (this.closed) return;
     if (!state.book || state.message === '已听完') {
       if (!state.loading) await this.release();
@@ -115,17 +137,18 @@ export class SystemControls {
     const session = this.session;
     if (!session || this.closed) return;
     if (!state.playing && !state.loading && this.running) await this.stopTask();
+    this.bindFavorite(session, !!favorite);
     const track = state.singleTrack ? state.chapter : undefined;
     const key = state.book.item_id + '/' + state.book.media_version_id + '/' +
-      (track ? 'track/' + track.chapter_id : state.index);
+      (track ? 'track/' + track.chapter_id : state.index) + '/' + (favorite?.assetId ?? '');
     if (key !== this.key) {
-      await session.setAVMetadata(this.metadata(state));
+      await session.setAVMetadata(this.metadata(state, favorite));
       this.key = key;
       const url = state.book.cover?.url;
       if (url) {
         this.art.load(url, true).then(result => {
           if (result && !this.closed && this.session === session && this.key === key) {
-            session.setAVMetadata(this.metadata(state, result.pixels)).catch(() => {});
+            session.setAVMetadata(this.metadata(state, favorite, result.pixels)).catch(() => {});
           }
         });
       }
@@ -134,6 +157,7 @@ export class SystemControls {
       state: state.loading ? avSession.PlaybackState.PLAYBACK_STATE_BUFFERING :
         state.playing ? avSession.PlaybackState.PLAYBACK_STATE_PLAY : avSession.PlaybackState.PLAYBACK_STATE_PAUSE,
       position: { elapsedTime: Math.max(0, state.position - (track?.start_ms ?? 0)), updateTime: Date.now() },
+      isFavorite: favorite?.saved ?? false,
       speed: state.playing ? state.speed : 0
     });
     if (!this.closed && state.playing && !this.running && this.launcher &&
@@ -166,6 +190,7 @@ export class SystemControls {
     this.session = undefined;
     this.launcher = undefined;
     this.key = '';
+    this.favoriteListener = undefined;
     if (session) {
       await session.deactivate().catch(() => {});
       await session.destroy().catch(() => {});

@@ -12,6 +12,7 @@
 | 登录和身份 | `POST /auth/login`、`GET /me` | 同一站点、同一账号重登时复用未撤销的 `device_id`，避免重复占用设备名额 |
 | 续期和退出 | `POST /auth/refresh`、`POST /auth/logout` | 同一会话的并发请求共用一次凭据刷新。退出前保存未确认事件、关闭播放会话，退出后清除本地凭据 |
 | 首页与书架 | `GET /me/library-home`、`GET /me/continue`、`GET /me/shelf` | 分别显示首页汇总、可续听的在听书目、个人收藏。旧站点缺少首页汇总时仍可加载后两项 |
+| 单集收藏 | `GET /me/track-favorites/{item_id}`、`PUT` 或 `DELETE /me/track-favorites/{item_id}/{track_id}` | 站点声明 `track_favorites` 时，核对媒体版本和当前音轨。写入响应丢失时重新读取收藏状态 |
 | 书库与搜索 | `GET /items`、`GET /items/{item_id}` | 用 `q` 搜索有权查看的书目。按当前入口的详情检查书籍状态、媒体版本和 `permissions.play` |
 | 播放 | `POST /playback/sessions` | 传当前设备、书目与真实解码能力。通常省略 `start_position`，让站点恢复已确认位置 |
 | 进度 | `POST /sync/batches`、`GET /sync/batches/{batch_id}` | 按分支顺序提交。超时先查回执，确认可重传后复用原批次 ID 和正文 |

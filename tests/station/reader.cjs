@@ -64,6 +64,13 @@ async function readerSession(ctx, wire, user, password) {
     assert.equal(players[0].offset,71000-start)
     assert.equal(reader.audio.position,71000)
     assert.equal(players[0].audioRendererInfo.usage,7)
+    const assetId = [book.item_id, book.media_version_id, book.timeline.tracks[1].track_id].join('/')
+    assert.equal(reader.trackFavorite?.assetId,assetId)
+    await reader.toggleTrack(assetId)
+    assert.equal(reader.trackFavorite?.saved,true)
+    assert.equal(reader.books.trackSignal,1)
+    const marks = () => reader.client.get('me/track-favorites/' + book.item_id)
+    assert.deepEqual((await marks()).track_ids,[book.timeline.tracks[1].track_id])
     reader.changeSpeed(1.25)
     assert.equal(players[0].speed,1.25)
     players[0].tick(73500-start,2000)
@@ -88,6 +95,33 @@ async function readerSession(ctx, wire, user, password) {
     assert.ok(reader.audio.playing,reader.audio.error)
     assert.equal(reader.audio.position,73500)
     assert.equal(reader.audio.speed,1.25)
+    for (let i=0;i<80 && reader.trackFavorite?.saved === undefined;i++) await wait(25)
+    assert.deepEqual(reader.trackFavorite,{assetId,saved:true})
+    await reader.toggleTrack()
+    assert.equal(reader.trackFavorite?.saved,false)
+    assert.deepEqual((await marks()).track_ids,[])
+    console.log('PASS favorite current track, read after restart and remove from the same album')
+    const send = wire.send
+    let lost = 0
+    try {
+      wire.send = async function(request) {
+        const result = await send.call(this,request)
+        if (request.method === 'PUT' && request.url.includes('/me/track-favorites/') && result.status === 204) {
+          lost++
+          throw Error('lost successful favorite response')
+        }
+        return result
+      }
+      await reader.toggleTrack(assetId)
+      assert.equal(reader.trackFavorite?.saved,true)
+      assert.equal(reader.toast,'已收藏本集')
+      assert.equal(lost,1)
+      await reader.toggleTrack(assetId)
+      assert.deepEqual((await marks()).track_ids,[])
+      console.log('PASS reload confirmed favorite after lost response, no duplicate submission')
+    } finally {
+      wire.send = send
+    }
     await reader.leave(true)
     assert.equal(secrets.size,0)
     assert.equal(db.read('@device','settings','active'),undefined)

@@ -4,6 +4,7 @@ import { PageName, PanelName } from '../core/Navigation';
 import { BookLink } from '../core/Sharing';
 import { SleepRecord } from '../core/Practice';
 import { offlineTitles } from '../core/Orders';
+import { FavoriteState, TrackFavorites } from '../core/TrackFavorites';
 import { canDownload, DownloadGrant, permitted } from '../core/Library';
 import { Cancellation } from '../core/Cancel';
 import { AudioFiles, networkType } from '../platform/Storage';
@@ -56,6 +57,8 @@ export class Reader {
   @Trace pp: Palette = new Palette();
   @Trace books?: Books;
   @Trace audio: NowPlaying = emptyPlayer();
+  @Trace trackFavorite?: FavoriteState;
+  private favorites?: TrackFavorites;
   @Trace individualSpeed?: number;
   @Trace rememberSleep: boolean = true;
   @Trace sleepRecord?: SleepRecord;
@@ -506,13 +509,23 @@ export class Reader {
     };
     player.speedFor = (item: string) => this.savedSpeed(item) ?? this.prefs.speed;
     this.controls = controls;
+    const favorites = new TrackFavorites(client);
+    this.favorites = favorites;
+    favorites.onChange = (refreshShelf: boolean) => {
+      if (this.favorites !== favorites || this.closing) return;
+      if (refreshShelf) books.trackSignal++;
+      this.publishAudio();
+    };
+    controls.toggleFavorite = (assetId: string) => {
+      if (this.player === player) this.toggleTrack(assetId);
+    };
     player.onChange = (state: NowPlaying) => {
       if (client !== this.client) return;
       if (this.audio.book?.item_id !== state.book?.item_id) {
         this.individualSpeed = state.book ? this.savedSpeed(state.book.item_id) : undefined;
       }
       this.audio = state;
-      controls.update(state);
+      this.followTrack();
     };
     player.onMessage = (text: string) => {
       if (client === this.client) this.message(text);
@@ -561,6 +574,38 @@ export class Reader {
     const shared = this.incoming;
     this.incoming = undefined;
     if (shared?.origin === profile.origin) this.go('detail', shared.item, '', shared);
+  }
+
+  private followTrack(refresh: boolean = false): void {
+    this.favorites?.follow(this.audio, this.player?.clock,
+      this.connected && !!this.profile?.site.track_favorites && !this.closing, refresh);
+    this.publishAudio();
+  }
+
+  private publishAudio(): void {
+    const favorite = this.favorites?.current;
+    if (favorite?.assetId !== this.trackFavorite?.assetId || favorite?.saved !== this.trackFavorite?.saved) {
+      this.trackFavorite = favorite;
+    }
+    this.controls?.update(this.audio, favorite);
+  }
+
+  async toggleTrack(assetId?: string): Promise<void> {
+    if (!this.connected) {
+      this.message('联网后可收藏音频');
+      return;
+    }
+    const favorites = this.favorites;
+    const id = assetId ?? this.trackFavorite?.assetId;
+    if (!favorites || !id || this.closing) return;
+    try {
+      const added = await favorites.toggle(id);
+      if (this.favorites === favorites && added !== undefined && id === favorites.current?.assetId) {
+        this.message(added ? '已收藏本集' : '已取消收藏本集');
+      }
+    } catch (e) {
+      if (this.favorites === favorites && id === favorites.current?.assetId) this.message(explain(e as Error));
+    }
   }
 
   preselect(profile: Profile): void {
@@ -616,6 +661,7 @@ export class Reader {
       this.profile = { origin: prior.origin, userId: prior.userId, deviceId: prior.deviceId,
         account: prior.account, updated: prior.updated, site: current };
       this.books?.updateProfile(this.profile);
+      if (prior.site.track_favorites !== current.track_favorites) this.followTrack();
     }
     if (current.web_download === false || current.maintenance) this.clearGrants();
     if (current.web_playback === false && this.audio.book && this.audio.mode !== 'offline') {
@@ -668,6 +714,9 @@ export class Reader {
   private async releaseAccount(logout: boolean, keepActive: boolean): Promise<void> {
     const client = this.client;
     if (client) client.onExpired = undefined;
+    this.favorites?.close();
+    this.favorites = undefined;
+    this.trackFavorite = undefined;
     this.copyBatch?.close();
     this.copyBatch = undefined;
     this.batch = undefined;
@@ -761,6 +810,7 @@ export class Reader {
     const epoch = ++this.foregroundId;
     this.checkAt = 0;
     this.ensureShelf();
+    this.followTrack(true);
     if (!this.connected) return;
     const books = this.books;
     const client = this.client;
@@ -820,6 +870,7 @@ export class Reader {
       const prior = this.connected;
       this.connected = next;
       if (prior && !next) this.ensureShelf();
+      if (prior !== next && (!next || !this.visible)) this.followTrack(true);
       if (next && !prior) {
         this.checkAt = 0;
         this.lastAttempt = Date.now();

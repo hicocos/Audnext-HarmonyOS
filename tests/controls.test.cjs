@@ -7,6 +7,7 @@ function setup(version = 18, background = true) {
   const states = [], metadata = [], actions = [], tasks = [], listeners = new Map()
   const session = {
     on(name, callback) { listeners.set(name, callback) },
+    off(name, callback) { if (listeners.get(name) === callback) listeners.delete(name) },
     async setLaunchAbility(launcher) { assert.equal(launcher.wants[0].parameters.player, true) },
     async activate() { actions.push('active') },
     async setAVMetadata(info) { metadata.push(info) },
@@ -43,9 +44,9 @@ function setup(version = 18, background = true) {
   const art = {load:async()=>undefined}
   const controls = new mod.SystemControls({abilityInfo:{}}, player, art)
   controls.changeSpeed = n => actions.push(['rate',n])
-  async function update(changes = {}) {
+  async function update(changes = {}, favorite) {
     player.snapshot = {...player.snapshot,...changes}
-    controls.update(player.snapshot)
+    controls.update(player.snapshot,favorite)
     await controls.serial
   }
   return {states, metadata, actions, tasks, art, controls, session, listeners, update, manager, state}
@@ -72,6 +73,47 @@ test('system transport uses one session across buffering and keeps background wo
   listeners.get('play')()
   assert.deepEqual(tasks,['start','stop','start','stop'])
   assert.deepEqual(actions.slice(-2), ['off','destroy'])
+})
+
+test('system favorites follow track changes while the chapter stays the same and reject stale card actions', async () => {
+  const {metadata,states,controls,update,listeners} = setup()
+  const writes=[]
+  controls.toggleFavorite = id=>writes.push(id)
+  const first='book/v/one', second='book/v/two'
+  await update()
+  assert.ok(!listeners.has('toggleFavorite'))
+  await update({}, {assetId:first})
+  assert.equal(metadata.at(-1).assetId,first)
+  const toggle = listeners.get('toggleFavorite')
+  toggle(first)
+  await update({}, {assetId:first,saved:true})
+  assert.equal(states.at(-1).isFavorite,true)
+  await update({position:22000}, {assetId:second,saved:false})
+  assert.equal(metadata.at(-1).assetId,second)
+  assert.equal(states.at(-1).isFavorite,false)
+  toggle(first)
+  toggle(second)
+  await update()
+  assert.ok(!listeners.has('toggleFavorite'))
+  toggle(second)
+  await controls.close()
+  toggle(first)
+  assert.deepEqual(writes,[first,second])
+})
+
+test('devices without the optional favorite command retain normal controls and audio background work', async () => {
+  const {states,controls,session,update,listeners,tasks} = setup()
+  const on=session.on
+  session.on=(name,callback)=>{
+    if(name==='toggleFavorite') throw Error('command unavailable')
+    on(name,callback)
+  }
+  await update({}, {assetId:'book/v/one',saved:true})
+  assert.equal(states.at(-1).isFavorite,true)
+  assert.deepEqual(tasks,['start'])
+  assert.ok(listeners.has('pause'))
+  await controls.close()
+  assert.deepEqual(tasks,['start','stop'])
 })
 
 test('lock-screen times and seeks are relative to a queued track, even inside one chapter',async()=>{

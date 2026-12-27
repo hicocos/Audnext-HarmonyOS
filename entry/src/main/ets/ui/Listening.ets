@@ -1,7 +1,6 @@
-import { Book, Chapter, Bookmark, Track, people } from '../core/Models';
+import { Book, Chapter, Bookmark, people } from '../core/Models';
 import { clock, clamp, percent } from '../core/Timeline';
 import { NowPlaying } from '../core/Player';
-import { explain, safeId } from '../core/Site';
 import { r } from '../model/Reader';
 import { action, alpha, Backdrop, Glass, glyph } from './Theme';
 import { effectLabel } from '../core/AudioSettings';
@@ -37,11 +36,6 @@ interface BodyArgs {
   chapter: Chapter;
 }
 
-interface TrackMarks {
-  media_version_id?: string;
-  track_ids: string[];
-}
-
 @ComponentV2
 export struct ListeningPage {
   @Param @Require state: NowPlaying;
@@ -50,12 +44,9 @@ export struct ListeningPage {
   @Local span: number = 0;
   @Local controlsWidth: number = 360;
   @Local ink: string = '';
-  @Local favorites: string[] = [];
   @Local marks: Bookmark[] = [];
-  @Local saving: boolean = false;
   @Local feedback: string = '';
   private request = 0;
-  private favoriteRead = 0;
   private timer: number = -1;
 
   aboutToAppear(): void {
@@ -64,7 +55,6 @@ export struct ListeningPage {
 
   aboutToDisappear(): void {
     this.request++;
-    this.favoriteRead++;
     clearTimeout(this.timer);
   }
 
@@ -85,21 +75,12 @@ export struct ListeningPage {
   @Monitor('current')
   update(): void {
     const id = ++this.request;
-    const read = ++this.favoriteRead;
     const book = this.state.book;
-    this.favorites = [];
     this.marks = [];
     this.preview = -1;
     if (!book) return;
     this.ink = coverTint(book.title);
     this.loadMarks(book, id);
-    if (r.connected && r.profile?.site.track_favorites) {
-      r.client?.get<TrackMarks>('me/track-favorites/' + safeId(book.item_id)).then((value: TrackMarks) => {
-        if (read === this.favoriteRead && value.media_version_id === book.media_version_id) {
-          this.favorites = value.track_ids ?? [];
-        }
-      }).catch(() => {});
-    }
   }
 
   private async loadMarks(book: Book, id: number): Promise<void> {
@@ -107,39 +88,6 @@ export struct ListeningPage {
       const marks = await r.books?.marks(book);
       if (id === this.request) this.marks = marks ?? [];
     } catch {}
-  }
-
-  private track(): Track | undefined {
-    return r.player?.clock?.track(this.state.position);
-  }
-
-  private async toggleTrack(): Promise<void> {
-    const track = this.track();
-    const item = this.state.book;
-    const books = r.books;
-    if (!track || !item || !books || this.saving) return;
-    if (!r.connected) {
-      r.message('联网后可收藏音频');
-      return;
-    }
-    const request = this.request;
-    const id = track.track_id;
-    const added = !this.favorites.includes(id);
-    this.saving = true;
-    try {
-      await r.client!.json<Object>(added ? 'PUT' : 'DELETE', 'me/track-favorites/' +
-        safeId(item.item_id) + '/' + safeId(id));
-      if (r.books !== books) return;
-      books.trackSignal++;
-      if (this.request !== request) return;
-      this.favoriteRead++;
-      this.favorites = added ? this.favorites.concat([id]) : this.favorites.filter((t: string) => t !== id);
-      r.message(added ? '已收藏本集' : '已取消收藏本集');
-    } catch (e) {
-      if (r.books === books && request === this.request) r.message(explain(e as Error));
-    } finally {
-      this.saving = false;
-    }
   }
 
   private jump(forward: boolean): void {
@@ -199,8 +147,9 @@ export struct ListeningPage {
       })
       if (r.profile?.site.track_favorites && this.state.book) {
         Stack() {
-          action({ icon: this.favorites.includes(this.track()?.track_id ?? '') ? $r('app.media.ic_favorite_filled') :
-            $r('app.media.ic_favorite'), label: '收藏当前单集', color: r.pp.primary, tap: () => this.toggleTrack() })
+          action({ icon: r.trackFavorite?.saved ? $r('app.media.ic_favorite_filled') :
+            $r('app.media.ic_favorite'), label: r.trackFavorite?.saved ? '取消收藏当前单集' : '收藏当前单集',
+            color: r.pp.primary, tap: () => r.toggleTrack() })
         }.width(48).height(48).attributeModifier(new Glass(r.pp, 24))
       } else { Row().width(48) }
     }.width('100%').height(60).padding({ left: 16, right: 16 })
