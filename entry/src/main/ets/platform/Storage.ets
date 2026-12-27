@@ -10,6 +10,17 @@ export function unmetered(): boolean {
   }
 }
 
+export function networkLabel(): string {
+  try {
+    if (!connection.hasDefaultNetSync()) return '当前未联网';
+    const info = connection.getNetCapabilitiesSync(connection.getDefaultNetSync());
+    if (info.bearerTypes.includes(connection.NetBearType.BEARER_WIFI)) return '当前使用 Wi-Fi';
+    if (info.bearerTypes.includes(connection.NetBearType.BEARER_ETHERNET)) return '当前使用有线网络';
+    if (info.bearerTypes.includes(connection.NetBearType.BEARER_CELLULAR)) return '当前使用移动流量';
+  } catch {}
+  return '已连接网络';
+}
+
 export function networkType(): 'offline' | 'metered' | 'wifi' {
   try {
     if (!connection.hasDefaultNetSync()) return 'offline';

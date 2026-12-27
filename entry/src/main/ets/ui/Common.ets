@@ -1,4 +1,4 @@
-import { LengthMetrics } from "@kit.ArkUI";
+import { curves, LengthMetrics } from "@kit.ArkUI";
 import { Book, people, statusText } from '../core/Models';
 import { volumeLabel } from '../core/Works';
 import { clock, percent } from '../core/Timeline';
@@ -187,16 +187,56 @@ export function navRow($$: NavRowArgs) {
     .borderRadius(16).accessibilityGroup(true).onClick($$.tap)
 }
 
+@ComponentV2
+struct SettingSwitch {
+  @Param label: string = '';
+  @Param checked: boolean = false;
+  @Param note: string = '';
+  @Event toggle: (value: boolean) => void = () => {};
+  @Local pressing: boolean = false;
+
+  build() {
+    Row({ space: 12 }) {
+      Column({ space: 3 }) {
+        Text(this.label).fontSize(15).fontColor(r.p.ink).fontWeight(500)
+        if (this.note) { caption({ text: this.note, color: r.p.muted, size: 13 }) }
+      }.alignItems(HorizontalAlign.Start).layoutWeight(1).constraintSize({ minHeight: 44 })
+        .justifyContent(FlexAlign.Center).onClick(() => this.toggle(!this.checked))
+      Toggle({ type: ToggleType.Switch, isOn: this.checked }).selectedColor(r.p.primary)
+        .accessibilityText(this.label).onChange((value: boolean) => {
+          if (value !== this.checked) this.toggle(value);
+        })
+        .scale({ x: this.pressing ? 1.09 : 1, y: this.pressing ? 0.92 : 1 })
+        .animation({ duration: r.p.move ? 190 : 0, curve: this.pressing || !r.p.move ? Curve.EaseOut : curves.interpolatingSpring(0, 1, 600, 30) })
+    }.width('100%').constraintSize({ minHeight: 58 }).padding({ left: 8, right: 6, top: 7, bottom: 7 })
+      .onTouch((event: TouchEvent) => {
+        if (!r.p.move || event.type !== TouchType.Down && event.type !== TouchType.Move) this.pressing = false;
+        else if (event.type === TouchType.Down) this.pressing = true;
+      })
+  }
+}
+
 @Builder
 export function switchRow($$: SwitchRowArgs) {
-  Row({ space: 12 }) {
-    Column({ space: 3 }) {
-      Text($$.title).fontSize(16).fontColor(r.p.ink)
-      if (($$.note ?? '')) { caption({ text: ($$.note ?? ''), color: r.p.muted, size: 13 }) }
-    }.alignItems(HorizontalAlign.Start).layoutWeight(1)
-    Toggle({ type: ToggleType.Switch, isOn: $$.checked }).selectedColor(r.p.primary).onChange($$.toggle)
-      .accessibilityText($$.title)
-  }.width('100%').constraintSize({ minHeight: 55 }).padding({ left: 6, right: 4, top: 7, bottom: 7 })
+  SettingSwitch({ label: $$.title, checked: $$.checked, note: ($$.note ?? ''), toggle: $$.toggle })
+}
+
+@ComponentV2
+export struct ReadingEdges {
+  @Param above: boolean = false;
+  @Param below: boolean = false;
+
+  build() {
+    Column() {
+      Row().width('100%').height(17)
+        .linearGradient({ angle: 180, colors: [[alpha(r.p.surface, 0.85), 0], [alpha(r.p.surface, 0), 1]] })
+        .opacity(this.above ? 1 : 0).animation({ duration: r.p.move ? 140 : 0 })
+      Blank()
+      Row().width('100%').height(17)
+        .linearGradient({ angle: 180, colors: [[alpha(r.p.surface, 0), 0], [alpha(r.p.surface, 0.85), 1]] })
+        .opacity(this.below ? 1 : 0).animation({ duration: r.p.move ? 140 : 0 })
+    }.width('100%').height('100%').hitTestBehavior(HitTestMode.None).accessibilityLevel('no-hide-descendants')
+  }
 }
 
 @ComponentV2

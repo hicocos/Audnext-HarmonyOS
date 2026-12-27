@@ -197,6 +197,7 @@ export struct ConnectionPage {
   private async check(): Promise<void> {
     const client = r.client;
     if (!client || this.checking) return;
+    r.readNetwork();
     this.checking = true;
     this.results = [];
     this.duration = -1;
@@ -255,6 +256,7 @@ export struct ConnectionPage {
           Column({ space: 8 }) {
             Text(this.profile.site.name).fontSize(21).fontColor(r.p.word).fontWeight(700)
             caption({ text: this.profile.origin, color: r.p.word })
+            caption({ text: r.networkLabel, color: r.p.primary })
             if (localHttp(this.profile.origin)) {
               unencrypted()
               if (r.localPaused) {

@@ -72,7 +72,7 @@ const { Reader } = arkts('model/Reader', {
   '../ui/Theme': { Palette: class {}, Preferences: class { speed = 1 } },
   '../platform/Loopback': { Loopback: class { destroy() {} } },
   '../platform/Artwork': {}, '../platform/HarmonyOutput': {}, '../platform/Desktop': {}, '../platform/SystemControls': {},
-  '../platform/Storage': {networkType: () => 'wifi'}
+  '../platform/Storage': {networkLabel: () => '当前使用 Wi-Fi', networkType: () => 'wifi'}
 })
 
 function reader(wire) {

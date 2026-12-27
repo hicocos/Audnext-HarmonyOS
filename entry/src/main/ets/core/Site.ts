@@ -1,3 +1,4 @@
+import { usableTag } from './CoverCache';
 import { localEndpoint, localHttp } from './Lan';
 import { Cancellation } from './Cancel';
 import { Account, Device, Identity, ownerKey, Profile, Site } from './Models';
@@ -89,6 +90,7 @@ interface RequestOptions {
   range?: string;
   limit?: number;
   ifMatch?: string;
+  ifNoneMatch?: string;
   signal?: Cancellation;
   avatarToken?: string;
 }
@@ -286,10 +288,17 @@ export class PublicSite {
     }
     if (range) headers['Range'] = range;
     if (ifMatch) headers['If-Match'] = ifMatch;
+    if (options.ifNoneMatch) {
+      if (!usableTag(options.ifNoneMatch)) throw new Error('封面版本标记无效');
+      headers['If-None-Match'] = options.ifNoneMatch;
+      headers['Cache-Control'] = 'no-cache';
+    }
     signal?.check();
     const sent = this.transport.send({ url: endpoint(this.origin, path), method, headers, body, maxBytes: limit ?? JSON_LIMIT, signal });
     const res = await (signal ? signal.watch(sent) : sent);
     signal?.check();
+    if (res.status === 304 && options.ifNoneMatch && !res.data.byteLength &&
+      res.headers['etag'] === options.ifNoneMatch) return res;
     if (res.status >= 300 && res.status < 400) throw new Error('站点要求重定向，请直接填写最终的站点地址');
     if (res.status < 200 || res.status >= 300) {
       let error: ErrorBody = {};
@@ -460,10 +469,10 @@ export class Client extends PublicSite {
     return safeId(parse<AvatarResult>(this.decode(response.data)).avatar_id);
   }
 
-  async artwork(url: string, large: boolean): Promise<ResponseData> {
+  async artwork(url: string, large: boolean, ifNoneMatch?: string): Promise<ResponseData> {
     const route = /^\/api\/v1\/(me\/avatar|discovery\/avatars)\/[\w-]+$/.test(url) ? url.slice(API.length) :
       mediaPath(url, undefined, 'covers') + (large ? '/480' : '/240');
-    return this.authorized(route, 'GET', { limit: 4 * 1024 * 1024 });
+    return this.authorized(route, 'GET', { limit: 4 * 1024 * 1024, ifNoneMatch });
   }
 
   async media(path: string, limit: number, range?: string, etag?: string, signal?: Cancellation): Promise<ResponseData> {

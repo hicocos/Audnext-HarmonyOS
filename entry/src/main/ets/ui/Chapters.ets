@@ -2,7 +2,7 @@ import { Book, Bookmark, Chapter } from '../core/Models';
 import { BookClock, clock } from '../core/Timeline';
 import { r } from '../model/Reader';
 import { action, alpha, Glass, glyph } from './Theme';
-import { hint, link, navRow } from './Common';
+import { hint, link, navRow, ReadingEdges } from './Common';
 
 export class IndexSource implements IDataSource {
   indices: number[] = [];
@@ -34,6 +34,8 @@ export struct Chapters {
   @Local reverse: boolean = false;
   @Local onlyMarked: boolean = false;
   @Local count: number = 0;
+  @Local firstVisible: number = 0;
+  @Local lastVisible: number = -1;
   @Local grouped: boolean = false;
   @Local jumpText: string = '';
   @Local markers: Map<number, string> = new Map();
@@ -216,15 +218,24 @@ export struct Chapters {
           }, (i: number) => String(i))
         }.width('100%').layoutWeight(1).divider({ strokeWidth: 0.6, color: r.p.hairline })
       } else if (this.count > 0) {
-        List({ scroller: this.scroller }) {
-          LazyForEach(this.source, (index: number) => {
-            ListItem() {
-              this.line(this.time.sections[index], index)
-            }
-          }, (index: number) => 'chapter-' + index)
-        }.width('100%').layoutWeight(1).cachedCount(6).scrollBar(BarState.Auto)
-          .nestedScroll({ scrollForward: NestedScrollMode.PARENT_FIRST, scrollBackward: NestedScrollMode.SELF_FIRST })
-          .edgeEffect(EdgeEffect.Spring, { alwaysEnabled: false })
+        Stack() {
+          List({ scroller: this.scroller }) {
+            LazyForEach(this.source, (index: number) => {
+              ListItem() {
+                this.line(this.time.sections[index], index)
+              }
+            }, (index: number) => 'chapter-' + index)
+          }.width('100%').height('100%').cachedCount(6).scrollBar(BarState.Auto)
+            .nestedScroll({ scrollForward: NestedScrollMode.PARENT_FIRST, scrollBackward: NestedScrollMode.SELF_FIRST })
+            .edgeEffect(EdgeEffect.Spring, { alwaysEnabled: false })
+            .onScrollIndex((first: number, last: number) => {
+              this.firstVisible = first;
+              this.lastVisible = last;
+            })
+          if (r.p.move && !r.prefs.solid) {
+            ReadingEdges({ above: this.firstVisible > 0, below: this.lastVisible >= 0 && this.lastVisible + 1 < this.count })
+          }
+        }.width('100%').layoutWeight(1)
       } else {
         hint({ title: '没有匹配的章节' })
       }

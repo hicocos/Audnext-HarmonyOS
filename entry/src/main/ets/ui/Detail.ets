@@ -62,6 +62,12 @@ export struct DetailPage {
   @Local tab: number = 0;
   @Local expanded: boolean = true;
   @Local longText: boolean = false;
+  @Local shortened: boolean = false;
+  @Local paragraphHeight: number = 0;
+  private fullHeight: number = 0;
+  private previewHeight: number = 0;
+  private paragraph = new TextController();
+  private introAnimation = 0;
   @Local collapsed: boolean = false;
 
   private overview: Scroller = new Scroller();
@@ -110,7 +116,15 @@ export struct DetailPage {
       this.at = 0;
       const local = r.journal?.recent(this.item);
       if (local?.position.media_version_id === result.media_version_id && local) this.at = local.position.book_ms;
-      this.description = albumDescription(result.description ?? '');
+      const text = albumDescription(result.description ?? '');
+      if (this.description !== text) {
+        this.introAnimation++;
+        this.expanded = true;
+        this.longText = false;
+        this.shortened = false;
+        this.paragraphHeight = 0;
+        this.description = text;
+      }
       const key = JSON.stringify(relatedQuery(result)) + '/' + result.media_version_id + '/' + offline;
       if (key !== this.relatedKey) {
         this.relatedKey = key;
@@ -292,6 +306,42 @@ export struct DetailPage {
       .attributeModifier(new Glass(r.p, 23, r.p.clear ? alpha(r.p.surface, 0.96) : r.p.surface))
   }
 
+  private measureSummary(height: number): void {
+    if (this.shortened || this.paragraphHeight || !height) return;
+    let lines = 0;
+    try { lines = this.paragraph.getLayoutManager().getLineCount(); } catch {}
+    this.fullHeight = height;
+    this.previewHeight = lines > 0 ? Math.ceil(height / lines * 4) : 96;
+    this.longText = lines > 0 ? lines > 4 : height > 98;
+  }
+
+  private toggleSummary(): void {
+    if (!this.longText) return;
+    if (this.expanded && this.prior > this.introY - this.headerHeight) {
+      this.overview.scrollTo({ xOffset: 0, yOffset: Math.max(0, this.introY - this.headerHeight) });
+    }
+    const id = ++this.introAnimation;
+    const opening = !this.expanded;
+    this.expanded = opening;
+    if (!r.p.move || this.fullHeight <= this.previewHeight) {
+      this.shortened = !opening;
+      this.paragraphHeight = 0;
+      return;
+    }
+    if (!this.paragraphHeight) this.paragraphHeight = opening ? this.previewHeight : this.fullHeight;
+    this.shortened = false;
+    // Clip a full-size paragraph until the fourth line is reached. Changing
+    // maxLines at the start of the transition makes the album header jump.
+    this.getUIContext().animateTo({
+      duration: opening ? 310 : 215, curve: Curve.FastOutSlowIn,
+      onFinish: () => {
+        if (id !== this.introAnimation || this.dead) return;
+        this.shortened = !opening;
+        this.paragraphHeight = 0;
+      }
+    }, () => { this.paragraphHeight = opening ? this.fullHeight : this.previewHeight; });
+  }
+
   @Builder
   summary($$: SummaryArgs) {
     Column() {
@@ -302,20 +352,15 @@ export struct DetailPage {
           glyph({ icon: this.expanded ? $r('app.media.ic_expand_less') : $r('app.media.ic_expand_more'), color: r.p.primary, size: 17 })
         }
       }.width('100%').height(48)
-      Text($$.text).width('100%').fontColor(r.p.muted).fontSize(15).lineHeight(24)
-        .maxLines(this.expanded ? 10000 : 4).textOverflow({ overflow: TextOverflow.Ellipsis })
-        .onAreaChange((_old: Area, area: Area) => {
-          if (this.expanded) this.longText = Number(area.height) > 98;
-        })
+      Stack({ alignContent: Alignment.TopStart }) {
+        Text($$.text, { controller: this.paragraph }).width('100%').fontColor(r.p.muted).fontSize(14).lineHeight(24)
+          .height(this.paragraphHeight ? this.fullHeight : undefined)
+          .maxLines(this.shortened ? 4 : 10000).textOverflow({ overflow: TextOverflow.Ellipsis })
+          .onAreaChange((_old: Area, area: Area) => this.measureSummary(Number(area.height)))
+      }.width('100%').height(this.paragraphHeight || undefined).clip(true)
     }.width('100%').padding({ top: 8, bottom: 9 })
       .onAreaChange((_old: Area, area: Area) => { this.introY = Number(area.globalPosition.y) + this.prior; })
-      .onClick(() => {
-        if (!this.longText) return;
-        if (this.expanded && this.prior > this.introY - this.headerHeight) {
-          this.overview.scrollTo({ xOffset: 0, yOffset: Math.max(0, this.introY - this.headerHeight) });
-        }
-        this.expanded = !this.expanded;
-      })
+      .onClick(() => this.toggleSummary())
   }
 
   @Builder

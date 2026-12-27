@@ -52,6 +52,7 @@ export function mix(a: string, b: string, ratio: number): string {
 }
 
 export class Palette {
+  static animateIcons = true;
   dark: boolean;
   glass: boolean;
   clear: boolean;
@@ -177,12 +178,22 @@ export function glyph($$: GlyphArgs) {
     .draggable(false).focusable(false).accessibilityLevel('no').hitTestBehavior(HitTestMode.None)
 }
 
+class IconPress implements AttributeModifier<CommonAttribute> {
+  applyNormalAttribute(attr: CommonAttribute): void {
+    attr.scale({ x: 1, y: 1 }).animation({ duration: Palette.animateIcons ? 155 : 0, curve: Curve.EaseOut })
+  }
+
+  applyPressedAttribute(attr: CommonAttribute): void {
+    if (Palette.animateIcons) attr.scale({ x: 0.88, y: 0.88 }).animation({ duration: 90, curve: Curve.EaseOut })
+  }
+}
+
 @Builder
 export function action($$: ActionArgs) {
   Button({ type: ButtonType.Circle }) {
     glyph({ icon: $$.icon, color: $$.color, size: ($$.size ?? 24) })
   }.width(46).height(46).padding(0).backgroundColor(Color.Transparent)
-    .accessibilityText($$.label).onClick($$.tap)
+    .attributeModifier(new IconPress()).accessibilityText($$.label).onClick($$.tap)
 }
 
 @Builder

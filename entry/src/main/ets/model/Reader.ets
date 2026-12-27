@@ -1,3 +1,4 @@
+import { clearCovers } from '../core/CoverCache';
 import { DesktopCards } from '../platform/Desktop';
 import { CardAction } from '../core/Cards';
 import { clock } from '../core/Timeline';
@@ -13,7 +14,7 @@ import { offlineTitles } from '../core/Orders';
 import { FavoriteState, TrackFavorites } from '../core/TrackFavorites';
 import { canDownload, DownloadGrant, permitted } from '../core/Library';
 import { Cancellation } from '../core/Cancel';
-import { AudioFiles, networkType, unmetered } from '../platform/Storage';
+import { AudioFiles, networkType, networkLabel, unmetered } from '../platform/Storage';
 import { cachedRelease, canRemind, checkDue, latestRelease, ReleaseInfo, snooze, UpdateSchedule } from '../core/Release';
 import { common, ConfigurationConstant } from '@kit.AbilityKit';
 import { deviceInfo, settings } from '@kit.BasicServicesKit';
@@ -78,6 +79,8 @@ export class Reader {
   private latestGrant = new Map<string, number>();
   private denials = new Map<string, number>();
   @Trace connected: boolean = true;
+  @Trace networkLabel: string = '';
+  @Trace coverBytes: number = 0;
   @Trace waiting: string = "";
   downloads?: Downloads;
   private checkAt: number = 0;
@@ -335,6 +338,7 @@ export class Reader {
       this.p.move = false;
       this.pp.move = false;
     }
+    Palette.animateIcons = this.p.move;
     this.bars();
     this.updateDesktop();
   }
@@ -485,6 +489,10 @@ export class Reader {
     return network;
   }
 
+  readNetwork(): void {
+    this.networkLabel = this.localPaused ? '局域网连接已暂停' : this.connected ? networkLabel() : '当前未联网';
+  }
+
   private stationNetwork(): 'offline' | 'metered' | 'wifi' {
     const origin = this.profile?.origin;
     if (origin && localHttp(origin) && !this.localNetwork?.access.current(origin)) return 'offline';
@@ -618,7 +626,11 @@ export class Reader {
     this.loginName = '';
     this.loginError = '';
     this.resetNavigation();
-    this.art = new Artworks(client);
+    this.art = new Artworks(client, this.db);
+    this.coverBytes = this.art.stored;
+    this.art.onSize = (size: number) => {
+      if (this.client === client) this.coverBytes = size;
+    };
     const journal = new Journal(client.owner, this.db, this.platform);
     const sync = new SyncEngine(client, journal, profile.account.limits?.sync_batch ?? 1);
     const commands = new PlaybackApi(client, journal, this.db, this.platform);
@@ -877,6 +889,7 @@ export class Reader {
       await this.vault.remove(key);
       this.db?.remove(DEVICE, 'profiles', key);
       this.db?.removeBox(key, 'homePreview');
+      if (this.db) clearCovers(this.db, key);
       if (!this.client && this.loginOrigin === profile.origin && this.loginName === profile.account.username) {
         this.loginOrigin = '';
         this.loginCA = undefined;
@@ -996,7 +1009,8 @@ export class Reader {
         } catch { this.cards.clear(client.owner); }
       }
       this.journal = undefined;
-      this.art?.close();
+      this.art?.close(keepActive);
+      this.coverBytes = 0;
       this.art = undefined;
       this.books?.close(keepActive);
       this.books = undefined;
@@ -1151,6 +1165,8 @@ export class Reader {
       const next = this.stationNetwork() !== 'offline';
       const prior = this.connected;
       this.connected = next;
+      const top = this.routes[this.routes.length - 1]?.name;
+      if (this.foreground && (top === 'settings' || top === 'connection')) this.readNetwork();
       if (prior && !next) this.ensureShelf();
       if (prior !== next && (!next || !this.visible)) this.followTrack(true);
       if (next && !prior) {

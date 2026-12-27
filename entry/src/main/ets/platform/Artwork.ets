@@ -1,10 +1,14 @@
 import { image } from '@kit.ImageKit';
 import { effectKit } from '@kit.ArkGraphics2D';
-import { Client } from '../core/Site';
+import { util } from '@kit.ArkTS';
+import { CoverCache, usableTag } from '../core/CoverCache';
+import { Store } from '../core/Store';
+import { ApiError, Client } from '../core/Site';
 
 export interface Artwork {
   pixels: image.PixelMap;
   tint: string;
+  bytes?: number;
 }
 
 async function colorOf(pixels: image.PixelMap): Promise<string> {
@@ -25,10 +29,18 @@ export class Artworks {
   private waiters: Array<() => void> = [];
   private free = 4;
   private closed: boolean = false;
+  private generation = 0;
+  private memory = 0;
+  private disk: CoverCache;
+  onSize?: (bytes: number) => void;
 
-  constructor(client: Client) {
+
+  constructor(client: Client, db: Store) {
     this.client = client;
+    this.disk = new CoverCache(db, client.owner);
   }
+
+  get stored(): number { return this.disk.size; }
 
   async load(path: string, large: boolean, offline: boolean = false): Promise<Artwork | undefined> {
     if (!path || this.closed) return undefined;
@@ -42,23 +54,39 @@ export class Artworks {
     if (offline) return this.cache.get(path + (large ? '/240' : '/480'));
     const pending = this.jobs.get(key);
     if (pending) return pending;
-    const job = this.read(path, key, large);
+    const job = this.read(path, key, large, this.generation);
     this.jobs.set(key, job);
     try {
       return await job;
     } finally {
-      this.jobs.delete(key);
+      if (this.jobs.get(key) === job) this.jobs.delete(key);
     }
   }
 
-  private async read(path: string, key: string, large: boolean): Promise<Artwork | undefined> {
+  private async read(path: string, key: string, large: boolean, generation: number): Promise<Artwork | undefined> {
     if (this.free > 0) this.free--;
     else await new Promise<void>((resolve: () => void) => { this.waiters.push(resolve); });
     try {
-      if (this.closed) return undefined;
-      const response = await this.client.artwork(path, large);
-      if (this.closed || response.status !== 200) return undefined;
-      const source = image.createImageSource(response.data);
+      if (this.closed || generation !== this.generation) return undefined;
+      const tag = this.disk.tag(key);
+      let response = await this.client.artwork(path, large, tag);
+      if (this.closed || generation !== this.generation) return undefined;
+      let data = response.data;
+      if (response.status === 304 && tag) {
+        const cached = this.disk.read(key, tag);
+        if (cached) {
+          try { data = new util.Base64Helper().decodeSync(cached).buffer as ArrayBuffer; } catch {}
+        }
+        if (!data.byteLength) {
+          this.disk.remove(key);
+          response = await this.client.artwork(path, large);
+          data = response.data;
+        }
+      }
+      if (this.closed || generation !== this.generation || !data.byteLength) return undefined;
+      const notStored = response.headers['cache-control']?.toLowerCase().includes('no-store') ?? false;
+      if (notStored || (tag && response.status === 200)) this.disk.remove(key);
+      const source = image.createImageSource(data);
       try {
         const info = await source.getImageInfo(0);
         const size = large ? 480 : 240;
@@ -72,17 +100,34 @@ export class Artworks {
             height: Math.max(1, Math.round(info.size.height * scale))
           }
         });
-        const art: Artwork = { pixels, tint: await colorOf(pixels) };
-        if (this.closed) return undefined;
-        if (!response.headers['cache-control']?.toLowerCase().includes('no-store')) {
+        const art: Artwork = { pixels, tint: await colorOf(pixels), bytes: pixels.getPixelBytesNumber() };
+        if (this.closed || generation !== this.generation) return undefined;
+        if (!notStored) {
           this.cache.set(key, art);
-          if (this.cache.size > 60) this.cache.delete(Array.from(this.cache.keys())[0]);
+          this.memory += art.bytes ?? 0;
+          while (this.cache.size > 60 || (this.cache.size > 1 && this.memory > 32 * 1024 * 1024)) {
+            const oldest = Array.from(this.cache.keys())[0];
+            this.memory -= this.cache.get(oldest)?.bytes ?? 0;
+            this.cache.delete(oldest);
+          }
+          const fresh = response.headers['etag'];
+          if (response.status === 200 && usableTag(fresh) && data.byteLength <= 524288 && path.startsWith('/api/v1/media/')) {
+            try {
+              const encoded = new util.Base64Helper().encodeToStringSync(new Uint8Array(data));
+              this.disk.put(key, fresh, data.byteLength, encoded);
+            } catch {}
+          }
         }
+        this.onSize?.(this.stored);
         return art;
       } finally {
         await source.release();
       }
-    } catch {
+    } catch (e) {
+      if (!this.closed && this.generation === generation && e instanceof ApiError && [401, 403, 404, 410].includes(e.status)) {
+        this.disk.remove(key);
+        this.onSize?.(this.stored);
+      }
       return undefined;
     } finally {
       const next = this.waiters.shift();
@@ -92,11 +137,20 @@ export class Artworks {
   }
 
   clear(): void {
+    this.generation++;
     this.cache.clear();
+    this.memory = 0;
+    this.jobs.clear();
+    this.disk.clear();
+    this.onSize?.(0);
   }
 
-  close(): void {
+  close(keep: boolean): void {
     this.closed = true;
+    this.onSize = undefined;
     this.cache.clear();
+    if (!keep) {
+      try { this.clear(); } catch {}
+    }
   }
 }

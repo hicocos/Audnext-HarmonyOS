@@ -1,13 +1,20 @@
+import { curves } from '@kit.ArkUI';
 import { effectLabel, effects, ORIGINAL, SoundPreset } from '../core/AudioSettings';
 import { r } from '../model/Reader';
 import { action, alpha, caption, glyph } from './Theme';
 import { link, switchRow } from './Common';
 import { ReaderSheet } from './Drawer';
 
+const rates = [0.75, 1, 1.25, 1.5, 2, 3];
+
 @ComponentV2
 export struct SpeedOptions {
   @Param current: boolean = false;
   @Local preview: number = 0;
+  @Local panelWidth: number = 0;
+
+  @Computed
+  get index(): number { return rates.indexOf(this.rate); }
 
   @Computed
   get rate(): number {
@@ -47,14 +54,23 @@ export struct SpeedOptions {
           caption({ text: r.audio.soundIssue, color: r.p.danger, size: 14 })
         }
       }
-      Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.SpaceBetween }) {
-        ForEach([0.75, 1, 1.25, 1.5, 2, 3], (rate: number) => {
-          Button(rate + '×').height(45).width('31%').fontSize(16).margin({ top: 7 })
-            .fontColor(rate === this.rate ? r.p.primary : r.p.ink)
-            .backgroundColor(rate === this.rate ? r.p.selected : r.p.light)
-            .onClick(() => this.select(rate))
-        }, (rate: number) => String(rate))
-      }.width('100%')
+      Stack({ alignContent: Alignment.TopStart }) {
+        Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.SpaceBetween }) {
+          ForEach(rates, (rate: number) => {
+            Button(rate + '×').height(45).width('31%').fontSize(16).margin({ top: 7 })
+              .fontColor(rate === this.rate ? r.p.primary : r.p.ink)
+              .backgroundColor(rate === this.rate ? r.p.selected : r.p.light)
+              .accessibilityText((rate === this.rate ? '已选，' : '') + rate + ' 倍')
+              .onClick(() => this.select(rate))
+          }, (rate: number) => String(rate))
+        }.width('100%')
+        Row().width('31%').height(45).borderRadius(25)
+          .border({ width: 1.5, color: alpha(r.p.primary, 0.78), radius: 25 })
+          .backgroundColor(alpha(r.p.primary, 0.08))
+          .translate({ x: Math.max(0, this.index) % 3 * this.panelWidth * 0.345, y: this.index >= 3 ? 59 : 7 })
+          .opacity(this.index >= 0 ? 1 : 0).hitTestBehavior(HitTestMode.None).accessibilityLevel('no')
+          .animation({ duration: r.p.move ? 250 : 0, curve: r.p.move ? curves.interpolatingSpring(0, 1, 510, 42) : Curve.Linear })
+      }.width('100%').onAreaChange((_: Area, area: Area) => { this.panelWidth = Number(area.width); })
     }.width('100%')
   }
 }
@@ -62,6 +78,17 @@ export struct SpeedOptions {
 @ComponentV2
 export struct SoundPanel {
   @Local volume: number = r.prefs.volume;
+
+  private choose(key: string): void {
+    if (r.prefs.effect === key) return;
+    if (!r.p.move) {
+      r.settings(p => { p.effect = key; });
+      return;
+    }
+    this.getUIContext().animateTo({ duration: 250, curve: curves.interpolatingSpring(0, 1, 510, 42) }, () => {
+      r.settings(p => { p.effect = key; });
+    });
+  }
 
   @Builder
   option($$: SoundPreset) {
@@ -81,7 +108,7 @@ export struct SoundPanel {
         .border({ width: r.prefs.effect === $$.key ? 0 : 1, color: alpha(r.p.muted, 0.52) })
     }.width('100%').constraintSize({ minHeight: 76 }).padding({ left: 16, right: 16, top: 13, bottom: 13 })
       .backgroundColor(r.prefs.effect === $$.key ? r.p.selected : r.p.light).borderRadius(16)
-      .accessibilityGroup(true).onClick(() => r.settings(p => { p.effect = $$.key; }))
+      .accessibilityGroup(true).onClick(() => this.choose($$.key))
   }
 
   @Builder
@@ -96,7 +123,7 @@ export struct SoundPanel {
         Row({ space: 8 }) {
           glyph({ icon: $r('app.media.ic_equalizer'), color: r.p.primary })
           Text('当前 · ' + effectLabel(r.prefs.effect)).fontColor(r.p.primary).fontWeight(600).fontSize(16).layoutWeight(1)
-          link({ label: '恢复原声', tap: () => r.settings(p => { p.effect = ORIGINAL; }) })
+          link({ label: '恢复原声', tap: () => this.choose(ORIGINAL) })
         }.width('100%').padding({ left: 6, bottom: 5 })
         if (r.audio.soundIssue) {
           caption({ text: r.audio.soundIssue, color: r.p.danger, size: 13 })
@@ -104,7 +131,15 @@ export struct SoundPanel {
         List({ space: 10 }) {
           ForEach(effects, (preset: SoundPreset) => {
             ListItem() {
-              this.option({ key: preset.key, label: preset.label, tip: preset.tip })
+              Stack() {
+                this.option({ key: preset.key, label: preset.label, tip: preset.tip })
+                if (r.prefs.effect === preset.key) {
+                  Row().width('100%').height('100%').borderRadius(16).backgroundColor(alpha(r.p.primary, 0.08))
+                    .border({ width: 1.5, color: alpha(r.p.primary, 0.78), radius: 16 })
+                    .position({ x: 0, y: 0 }).geometryTransition('reader-effect-highlight')
+                    .hitTestBehavior(HitTestMode.None).accessibilityLevel('no')
+                }
+              }.width('100%')
             }
           }, (preset: SoundPreset) => preset.key)
           ListItem() {

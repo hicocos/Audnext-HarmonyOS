@@ -26,7 +26,7 @@ async function readerSession(ctx, wire, user, password) {
     '../platform/Database': {NativeServices:native.NativeServices, Database:{open:async()=>db}},
     '../platform/Network': network,
     '../platform/LocalNetwork': {},
-    '../platform/Storage': {AudioFiles:Disk,unmetered:()=>false,networkType:()=>wire.online?'wifi':'offline'},
+    '../platform/Storage': {AudioFiles:Disk,networkLabel:()=>'当前使用 Wi-Fi',unmetered:()=>false,networkType:()=>wire.online?'wifi':'offline'},
     '../platform/Loopback': {Loopback:class {constructor(){const channel=bridge();channels.push(channel);return channel.loop}}},
     '../platform/HarmonyOutput': {HarmonyOutput},
     '../platform/Desktop': {}, '../platform/SystemControls': {SystemControls:class {update(){} async close(){}}},

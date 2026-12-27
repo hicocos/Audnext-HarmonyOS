@@ -87,3 +87,23 @@ test('a reader-selected CA is scoped to one HTTPS API and cannot reach a differe
   assert.equal(requests.length,1)
   assert.throws(()=>new network.HarmonyTransport('http://192.168.0.1',ca),/HTTPS/)
 })
+
+test('an encrypted thumbnail row can only be reused after its signed-in site confirms the same entity', async () => {
+  const { CoverCache } = require('../.cache/tests/CoverCache')
+  const { MemoryStore,fixture } = require('./fixtures.cjs')
+  const url = '/api/v1/media/v1/covers/cover1'
+  const tag='"image-1"'
+  const {client,requests} = fixture(()=>response(new Uint8Array(),304,[],{etag:tag}))
+  const db = new MemoryStore()
+  const cache = new CoverCache(db,client.owner)
+  const key = url+'/240'
+  cache.put(key,tag,3,'YXVk')
+  const next = new CoverCache(db,client.owner)
+  assert.equal(new CoverCache(db,'other').tag(key),undefined)
+  assert.equal((await client.artwork(url,false,next.tag(key))).status,304)
+  assert.equal(requests[0].headers['If-None-Match'],tag)
+  assert.equal(next.read(key,tag),'YXVk')
+  await assert.rejects(client.artwork(url,false,'"another"'))
+  next.clear()
+  assert.equal(new CoverCache(db,client.owner).size,0)
+})

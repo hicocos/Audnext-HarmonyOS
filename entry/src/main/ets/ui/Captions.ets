@@ -8,7 +8,7 @@ import { Books } from '../model/Books';
 import { r, Route } from '../model/Reader';
 import { IndexSource } from './Chapters';
 import { action, caption, glyph, pill } from './Theme';
-import { backTitle, header, hint, link, loading, navRow, section, Segments, switchRow } from './Common';
+import { backTitle, header, hint, link, loading, navRow, ReadingEdges, section, Segments, switchRow } from './Common';
 import { ConfirmSheet, option, ReaderSheet } from './Drawer';
 
 @ComponentV2
@@ -27,6 +27,8 @@ export struct CaptionsPage {
   @Local following: boolean = true;
   @Local busy: boolean = false;
   @Local count: number = 0;
+  @Local firstVisible: number = 0;
+  @Local lastVisible: number = -1;
   @Local selected: number = -1;
   @Local delayMs: number = 0;
   @Local font: number = 21;
@@ -285,9 +287,16 @@ export struct CaptionsPage {
           }, (index: number) => this.scope + '/' + index)
           ListItem() { Row().height(64) }
         }.width('100%').height('100%').cachedCount(6).scrollBar(BarState.Off)
+          .onScrollIndex((first: number, last: number) => {
+            this.firstVisible = first;
+            this.lastVisible = last;
+          })
           .onTouch((event: TouchEvent) => {
             if (event.type === TouchType.Move && !this.searching) this.following = false;
           })
+        if (r.p.move && !r.prefs.solid && this.count) {
+          ReadingEdges({ above: this.firstVisible > 0, below: this.lastVisible >= 0 && this.lastVisible < this.count })
+        }
         if (!this.searching && !this.following) {
           pill({ text: '回到当前句', icon: $r('app.media.ic_my_location'), p: r.p,
             tap: () => { this.following = true; this.locate(true); } })

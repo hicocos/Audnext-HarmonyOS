@@ -1,3 +1,4 @@
+import { Download, humanBytes } from '../core/Downloads';
 import { TabBody } from './TabBody';
 import { sleepSetting } from './Sleep';
 import { effectLabel } from '../core/AudioSettings';
@@ -102,9 +103,12 @@ export struct SettingsPage {
   @Param start: number = 0;
   @Local tab: number = 0;
   @Local previewSize: number = 0;
+  private positions: number[] = [0, 0, 0, 0];
+  private panes: Scroller[] = [new Scroller(), new Scroller(), new Scroller(), new Scroller()];
 
   aboutToAppear(): void {
     this.tab = this.start;
+    r.readNetwork();
   }
 
   @Builder
@@ -166,21 +170,24 @@ export struct SettingsPage {
         index: [0, 3, 5, 10, 15, 30].indexOf(r.prefs.rewind),
         choose: (i: number) => r.settings(p => { p.rewind = [0, 3, 5, 10, 15, 30][i]; }) })
       Row().height(14)
-      switchRow({ title: '书单自动连播', checked: r.prefs.automatic, toggle: (v: boolean) => r.settings(p => { p.automatic = v; }) })
+      switchRow({ title: '自动连播', checked: r.prefs.automatic, toggle: (v: boolean) => r.settings(p => { p.automatic = v; }) })
       switchRow({ title: '被其他应用中断后继续播放', checked: r.prefs.mixAudio || r.panel === 'confirmMix',
         toggle: (v: boolean) => {
           if (v && !r.prefs.mixAudio) r.panel = 'confirmMix';
           else if (!v && r.prefs.mixAudio) r.settings(p => { p.mixAudio = false; });
         } })
-      fadeOptions()
-      switchRow({ title: '到时播完本章再停', checked: r.prefs.finishChapter,
-        toggle: (v: boolean) => r.settings(p => { p.finishChapter = v; }) })
-      sleepSetting()
       switchRow({ title: '封面手势', checked: r.prefs.gestures, toggle: (v: boolean) => r.settings(p => { p.gestures = v; }),
         note: '双击两侧快退或快进，长按添加书签' })
+      switchRow({ title: '跳过静音', checked: r.prefs.skipSilence, toggle: (v: boolean) =>
+        r.settings(p => { p.skipSilence = v; }) })
       switchRow({ title: '显示剩余收听时间', checked: r.prefs.remaining, toggle: (v: boolean) => r.settings(p => { p.remaining = v; }) })
       navRow({ icon: $r('app.media.ic_graphic_eq'), name: '在线播放方式', tap: () => { r.panel = 'systemSource'; },
         detail: modeNames[modes.indexOf(r.prefs.playback)] })
+    }.alignItems(HorizontalAlign.Start).width('100%').padding(12).backgroundColor(r.p.card).borderRadius(21)
+    section({ title: '睡眠定时' })
+    Column() {
+      fadeOptions()
+      sleepSetting()
     }.alignItems(HorizontalAlign.Start).width('100%').padding(12).backgroundColor(r.p.card).borderRadius(21)
   }
 
@@ -217,21 +224,20 @@ export struct SettingsPage {
   network() {
     section({ title: '网络与存储' })
     Column() {
+      Text(r.networkLabel).fontSize(14).fontColor(r.p.primary).padding(9)
       if (r.showDownloads) {
         switchRow({ title: '优先播放离线文件', checked: r.prefs.preferLocal,
           toggle: (v: boolean) => r.settings(p => { p.preferLocal = v; }) })
-        switchRow({ title: '仅在 Wi-Fi 下下载', checked: r.prefs.wifiOnly,
-          toggle: (v: boolean) => r.settings(p => { p.wifiOnly = v; }) })
+        if (r.mayDownload) {
+          switchRow({ title: '仅在 Wi-Fi 下下载', checked: r.prefs.wifiOnly,
+            toggle: (v: boolean) => r.settings(p => { p.wifiOnly = v; }) })
+        }
         navRow({ icon: $r('app.media.ic_storage'), name: r.mayDownload ? '管理下载' : '管理本机副本',
-          detail: r.copies.length + ' 本', tap: () => r.go('downloads') })
+          detail: humanBytes(r.copies.reduce((sum: number, row: Download) => sum + row.bytes, 0)), tap: () => r.go('downloads') })
       }
-      navRow({ icon: $r('app.media.ic_network_check'), name: '连接检查', tap: () => r.go('connection'), detail: r.profile?.site.name })
-      navRow({ icon: $r('app.media.ic_sync'), name: '进度同步', tap: () => r.go('sync'), detail: r.pending + r.pendingSkips + r.finishes.length + (r.books?.pendingNotes ?? 0) ? '有待同步记录' : '' })
-      navRow({ icon: $r('app.media.ic_cleaning_services'), name: '清理封面缓存', tap: () => {
-        r.art?.clear();
-        r.message('已清理内存中的封面缓存');
-      } })
-    }.width('100%').padding(8).backgroundColor(r.p.card).borderRadius(21)
+      navRow({ icon: $r('app.media.ic_cleaning_services'), name: '清理封面缓存',
+        detail: humanBytes(r.coverBytes), tap: () => { r.panel = 'clearCovers'; } })
+    }.width('100%').alignItems(HorizontalAlign.Start).padding(8).backgroundColor(r.p.card).borderRadius(21)
   }
 
   build() {
@@ -243,7 +249,7 @@ export struct SettingsPage {
       Column() {
         TabBody({ index: this.tab, count: 4, choose: (i: number) => { this.tab = i; } }) {
           ForEach([this.tab], (tab: number) => {
-            Scroll() {
+            Scroll(this.panes[tab]) {
               Column() {
                 if (tab === 0) { this.styleOptions() }
                 else if (tab === 1) { this.playback() }
@@ -251,6 +257,10 @@ export struct SettingsPage {
                 else { this.network() }
               }.width('100%').padding({ left: 19, right: 19, bottom: reach() })
             }.layoutWeight(1).width('100%').scrollBar(BarState.Off).align(Alignment.Top)
+              .initialOffset({ xOffset: 0, yOffset: this.positions[tab] })
+              .onDidScroll((_x: number, y: number) => {
+                if (this.tab === tab && y !== 0) this.positions[tab] = Math.max(0, this.panes[tab].currentOffset().yOffset);
+              })
           }, (i: number) => String(i))
         }
       }.layoutWeight(1)
@@ -266,6 +276,13 @@ export function settingDialog() {
     }
   } else if (r.panel === 'homeActions') {
     ActionEditor()
+  } else if (r.panel === 'clearCovers') {
+    ConfirmSheet({ title: '清理封面缓存', label: '清理', description: '清理当前账号已缓存的封面。保留已下载的音频。',
+      confirm: () => r.run(async () => {
+        r.art?.clear();
+        r.panel = '';
+        r.message('封面缓存已清理');
+      }) })
   } else if (r.panel === 'clearSubtitles' && r.books) {
     ConfirmSheet({ title: '清理字幕副本', label: '清理',
       description: '移除当前账号在本机导入的所有字幕和校时设置。原始文件、下载音频和书签会保留。',

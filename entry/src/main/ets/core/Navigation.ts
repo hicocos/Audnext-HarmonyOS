@@ -19,7 +19,7 @@ export type PageName =
   'email' | 'export' | 'points' | 'messages' | 'feedback' | 'captions' | 'downloads' | 'collection' | 'audioFavorites';
 
 export type PanelName = '' | 'addItems' | 'appearance' | 'art' | 'avatarVerify' | 'book' | 'bookmarks' |
-  'changelog' | 'chapters' | 'checkin' | 'clearExpired' | 'clearSubtitles' | 'compareMark' | 'conflict' |
+  'changelog' | 'chapters' | 'checkin' | 'clearExpired' | 'clearCovers' | 'clearSubtitles' | 'compareMark' | 'conflict' |
   'createExport' | 'createList' | 'download' | 'downloadSort' | 'editList' | 'events' | 'filters' | 'goal' |
   'help' | 'hideEvent' | 'hideFeedback' | 'homeActions' | 'library' | 'licenses' | 'listPicker' | 'logout' |
   'mark' | 'markFilter' | 'more' | 'nextExport' | 'notice' | 'otherDevices' | 'password' | 'privacy' |
