@@ -94,3 +94,19 @@ test('local search combines all search words across title, author, narrator and 
   assert.ok(matchesBook({title:'山川',card:{authors:['南山'],narrators:['舟舟']}},'山 舟'))
   assert.ok(matchesBook(book,' '))
 })
+
+test('dragging across album boundaries never splits a neighboring group or removes a member', () => {
+  const {placeAlbum} = require('../.cache/tests/Orders')
+  const pair = [first,second].map(e => ({...e, item_id:'pair'}))
+  const all = [first,second,other,...pair,book]
+  assert.deepEqual(placeAlbum(all,0,3),[other,...pair,first,second,book])
+  assert.deepEqual(placeAlbum(all,4,1),[...pair,first,second,other,book])
+  assert.deepEqual(placeAlbum(all,4,3),all)
+  for (let from = 0; from < all.length; from++) {
+    for (let to = -1; to <= all.length; to++) {
+      const moved = placeAlbum(all, from, to)
+      assert.deepEqual(keys(moved).sort(), keys(all).sort())
+      assert.deepEqual(moved, albumOrder(moved))
+    }
+  }
+})

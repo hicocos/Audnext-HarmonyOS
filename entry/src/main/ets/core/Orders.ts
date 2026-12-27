@@ -72,11 +72,17 @@ export function moveAlbum(items: Entry[], index: number, direction: number): Ent
     return out;
   }
   if (Math.abs(direction) !== 1) return out;
+  return placeAlbum(items, index, albumEdge(items, index, direction) + direction);
+}
+
+export function placeAlbum(items: Entry[], index: number, destination: number): Entry[] {
+  const out = items.slice();
+  if (!items[index] || !items[destination]) return out;
   const start = albumEdge(items, index, -1);
   const end = albumEdge(items, index, 1);
-  const adjacent = direction < 0 ? start - 1 : end + 1;
-  if (!items[adjacent]) return out;
-  const edge = albumEdge(items, adjacent, direction);
+  if (destination >= start && destination <= end) return out;
+  const direction = destination < start ? -1 : 1;
+  const edge = albumEdge(items, destination, direction);
   const moving = out.splice(start, end - start + 1);
   const at = direction < 0 ? edge : edge + 1 - moving.length;
   return out.slice(0, at).concat(moving, out.slice(at));

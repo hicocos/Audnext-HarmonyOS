@@ -14,7 +14,7 @@ import { ConfirmSheet, ReaderSheet } from './Drawer';
 import { AudioFavorites } from './Shelf';
 import { DownloadPicker } from './DownloadPicker';
 import { albumIds } from '../core/Downloads';
-import { albumEdge, albumOrder, moveAlbum } from '../core/Orders';
+import { albumEdge, albumOrder, moveAlbum, placeAlbum } from '../core/Orders';
 
 function asEntry(book: Book, track?: Track): Entry {
   return { item_id: book.item_id, title: book.title, track: track, media_version_id: book.media_version_id };
@@ -438,24 +438,95 @@ struct ListEditor {
   @Local deleting: boolean = false;
   @Local discard: boolean = false;
   private initial: string = '';
+  @Local drag: number = -1;
+  @Local drop: number = -1;
+  @Local delta: number = 0;
+  private startOffset = 0;
+  private shift = 0;
+  private listHeight = 0;
+  private scrollTimer = -1;
+  private rowHeight = 76;
   @Local shown: number = 60;
   private scroller = new Scroller();
 
   aboutToAppear(): void {
+    this.restore();
+    this.initial = this.order;
+  }
+
+  aboutToDisappear(): void { clearInterval(this.scrollTimer); }
+
+  private restore(): void {
     this.title = this.list.name ?? '';
     this.rows = albumOrder(this.list.items ?? []);
-    this.initial = this.rows.map((e: Entry) => memberKey(e)).join(',');
+    this.issue = '';
+  }
+
+  private get order(): string {
+    return this.rows.map((e: Entry) => memberKey(e)).join(',');
+  }
+
+  private get dirty(): boolean {
+    return this.title !== this.list.name || this.order !== this.initial;
   }
 
   private close(): void {
     if (this.saving) return;
-    if (this.title !== this.list.name || this.rows.map((e: Entry) => memberKey(e)).join(',') !== this.initial) {
+    if (this.dirty) {
       this.discard = true;
     } else r.panel = '';
   }
 
-  private move(index: number, offset: number): void {
-    this.rows = moveAlbum(this.rows, index, offset);
+  private move(index: number, target: number): void {
+    if (this.saving) return;
+    this.rows = target < 0 ? moveAlbum(this.rows, index, 0) : placeAlbum(this.rows, index, target);
+  }
+
+  private options(index: number): MenuElement[] {
+    const first = albumEdge(this.rows, index, -1);
+    const last = albumEdge(this.rows, index, 1);
+    return [
+      { value: '移到最前', enabled: first > 0, action: () => this.move(index, 0) },
+      { value: '上移', enabled: first > 0, action: () => this.move(index, first - 1) },
+      { value: '下移', enabled: last < this.rows.length - 1, action: () => this.move(index, last + 1) },
+      { value: '移到最后', enabled: last < this.rows.length - 1, action: () => this.move(index, this.rows.length - 1) },
+      { value: '移出书单', action: () => this.move(index, -1) }
+    ];
+  }
+
+  private startDrag(index: number, y: number): void {
+    if (this.saving) return;
+    clearInterval(this.scrollTimer);
+    this.drag = index;
+    this.startOffset = this.scroller.currentOffset().yOffset;
+    this.trackDrag(y);
+    this.scrollTimer = setInterval(() => {
+      if (this.drag < 0) return;
+      const center = (this.drag + 0.5) * this.rowHeight + this.shift - this.startOffset;
+      const step = center < 32 ? -15 : center > this.listHeight - 32 ? 15 : 0;
+      if (step) {
+        if (step > 0 && this.drop >= this.shown - 3 && this.shown < this.rows.length) this.shown += 60;
+        this.scroller.scrollBy(0, step);
+        this.trackDrag(this.shift);
+      }
+    }, 40);
+  }
+
+  private trackDrag(y: number): void {
+    if (this.drag < 0) return;
+    this.shift = y;
+    this.delta = y + this.scroller.currentOffset().yOffset - this.startOffset;
+    this.drop = Math.max(0, Math.min(this.rows.length - 1, this.shown - 1, this.drag + Math.round(this.delta / this.rowHeight)));
+  }
+
+  private finishDrag(commit: boolean): void {
+    clearInterval(this.scrollTimer);
+    const from = this.drag;
+    const to = this.drop;
+    this.drag = -1;
+    this.drop = -1;
+    this.delta = 0;
+    if (commit && from >= 0 && to >= 0 && from !== to) this.move(from, to);
   }
 
   private async commit(remove: boolean): Promise<void> {
@@ -492,35 +563,58 @@ struct ListEditor {
           TextInput({ text: this.title, placeholder: '书单名称' }).height(50).fontSize(16).maxLength(100)
             .backgroundColor(r.p.light).fontColor(r.p.ink).placeholderColor(r.p.muted)
             .onChange((v: string) => { this.title = v; })
+          Row({ space: 8 }) {
+            Text(this.rows.length < (this.list.items?.length ?? 0) ?
+              '保存后会从书单移除 ' + ((this.list.items?.length ?? 0) - this.rows.length) + ' 项' :
+              this.rows.some((row: Entry) => !!row.track) ? '同专辑按集序排列，拖动可移动整组选集。' :
+                '拖动左侧手柄，或点右侧菜单调整')
+              .fontSize(14).maxLines(2).fontColor(r.p.muted).layoutWeight(1)
+            link({ label: '还原', color: this.dirty ? r.p.primary : r.p.muted, tap: () => {
+              if (!this.saving && this.drag < 0) this.restore();
+            } })
+          }.width('100%')
           List({ scroller: this.scroller }) {
             ForEach(this.rows.slice(0, this.shown), (e: Entry, i: number) => {
               ListItem() {
                 Row() {
+                  Stack() {
+                    glyph({ icon: $r('app.media.ic_drag_handle'), color: r.p.muted, size: 23 })
+                  }.width(44).height(68).accessibilityText('拖动' + (e.track ? audioTitle(e.track, i) : e.title))
+                    .priorityGesture(PanGesture({ direction: PanDirection.Vertical, distance: 4 })
+                      .onActionStart((event: GestureEvent) => this.startDrag(i, event.offsetY))
+                      .onActionUpdate((event: GestureEvent) => this.trackDrag(event.offsetY))
+                      .onActionCancel(() => this.finishDrag(false))
+                      .onActionEnd(() => this.finishDrag(true)))
+                  Cover({ book: entryBook(e), radius: 9 }).width(50).height(50)
                   Column({ space: 4 }) {
-                    Text(e.track ? audioTitle(e.track, i) : e.title).maxLines(2).fontSize(15).fontColor(r.p.ink)
-                    if (e.track) { caption({ text: e.title, color: r.p.muted, size: 13 }) }
-                  }.alignItems(HorizontalAlign.Start).layoutWeight(1)
-                  action({ icon: $r('app.media.ic_north'), label: '上移',
-                    color: albumEdge(this.rows, i, -1) > 0 ? r.p.primary : r.p.hairline,
-                    tap: () => { if (i) this.move(i, -1); }, size: 20 })
-                  action({ icon: $r('app.media.ic_south'), label: '下移',
-                    color: albumEdge(this.rows, i, 1) + 1 < this.rows.length ? r.p.primary : r.p.hairline,
-                    tap: () => { if (i + 1 < this.rows.length) this.move(i, 1); }, size: 20 })
-                  action({ icon: $r('app.media.ic_remove'), label: '移出书单', color: r.p.danger, tap: () => this.move(i, 0) })
-                }.width('100%').constraintSize({ minHeight: 57 })
-              }
-            }, (e: Entry, i: number) => memberKey(e) + '/' + i)
+                    Text(e.track ? audioTitle(e.track, i) : e.title).maxLines(2).fontWeight(600).fontSize(15)
+                      .fontColor(r.p.ink).textOverflow({ overflow: TextOverflow.Ellipsis })
+                    Text(e.track ? e.title + ' · 第 ' + (e.track.ordinal ?? i + 1) + ' 集' : '第 ' + (i + 1) + ' 项')
+                      .fontColor(r.p.muted).fontSize(13).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+                  }.alignItems(HorizontalAlign.Start).layoutWeight(1).margin({ left: 12 })
+                  Button({ type: ButtonType.Circle }) {
+                    glyph({ icon: $r('app.media.ic_more_vert'), color: r.p.muted })
+                  }.width(46).height(46).padding(0).backgroundColor(Color.Transparent)
+                    .accessibilityText('调整' + (e.track ? audioTitle(e.track, i) : e.title))
+                    .enabled(!this.saving && this.drag < 0).bindMenu(this.options(i))
+                }.width('100%').height(this.rowHeight).borderRadius(16)
+                  .backgroundColor(this.drag === i ? r.p.selected : this.drop === i ? r.p.light : r.p.surface)
+                  .shadow({ radius: this.drag === i ? 8 : 0, offsetY: 2,
+                    color: this.drag === i ? '#32000000' : '#00000000' })
+              }.translate({ y: this.drag === i ? this.delta : 0 }).zIndex(this.drag === i ? 2 : 0)
+            }, (e: Entry, i: number) => memberKey(e) + '/' + i + '/' + this.rows.length)
             if (this.shown < this.rows.length) {
               ListItem() { link({ label: '加载更多', tap: () => { this.shown += 60; } }) }
             }
-            if (!this.rows.length) { ListItem() { hint({ title: '书单已空' }) } }
-          }.layoutWeight(1).width('100%')
+            if (!this.rows.length) { ListItem() { hint({ title: '书单已清空', message: '点「还原」可以找回原书单。' }) } }
+          }.layoutWeight(1).width('100%').cachedCount(6)
+            .onAreaChange((_old: Area, area: Area) => { this.listHeight = Number(area.height); })
           if (this.issue) { caption({ text: this.issue, color: r.p.danger }) }
           Row() {
             link({ label: '删除书单', color: r.p.danger, tap: () => { this.deleting = true; } })
             Blank()
             Button(this.saving ? '保存中' : '保存').height(46).width(105).backgroundColor(r.p.primary)
-              .fontColor(r.p.onPrimary).enabled(!this.saving && !!this.title.trim()).onClick(() => this.commit(false))
+              .fontColor(r.p.onPrimary).enabled(!this.saving && this.dirty && this.drag < 0 && !!this.title.trim()).onClick(() => this.commit(false))
           }.width('100%')
         }.height(r.height * 0.7).width('100%').padding({ left: 19, right: 19, bottom: r.bottom + 14 })
       }
