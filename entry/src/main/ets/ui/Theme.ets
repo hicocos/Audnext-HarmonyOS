@@ -178,22 +178,32 @@ export function glyph($$: GlyphArgs) {
     .draggable(false).focusable(false).accessibilityLevel('no').hitTestBehavior(HitTestMode.None)
 }
 
-class IconPress implements AttributeModifier<CommonAttribute> {
-  applyNormalAttribute(attr: CommonAttribute): void {
-    attr.scale({ x: 1, y: 1 }).animation({ duration: Palette.animateIcons ? 155 : 0, curve: Curve.EaseOut })
-  }
+@ComponentV2
+struct IconAction {
+  @Param @Require symbol: Resource;
+  @Param @Require ink: string;
+  @Param @Require label: string;
+  @Param extent: number = 24;
+  @Event trigger: () => void = () => {};
+  @Local pressing: boolean = false;
 
-  applyPressedAttribute(attr: CommonAttribute): void {
-    if (Palette.animateIcons) attr.scale({ x: 0.88, y: 0.88 }).animation({ duration: 90, curve: Curve.EaseOut })
+  build() {
+    Button({ type: ButtonType.Circle }) {
+      glyph({ icon: this.symbol, color: this.ink, size: this.extent })
+    }.width(46).height(46).padding(0).backgroundColor(Color.Transparent)
+      .scale({ x: this.pressing ? 0.88 : 1, y: this.pressing ? 0.88 : 1 })
+      .animation({ duration: Palette.animateIcons ? this.pressing ? 90 : 155 : 0, curve: Curve.EaseOut })
+      .accessibilityText(this.label).onClick(() => this.trigger())
+      .onTouch((event: TouchEvent) => {
+        if (event.type === TouchType.Down) this.pressing = Palette.animateIcons;
+        if (event.type === TouchType.Up || event.type === TouchType.Cancel) this.pressing = false;
+      })
   }
 }
 
 @Builder
 export function action($$: ActionArgs) {
-  Button({ type: ButtonType.Circle }) {
-    glyph({ icon: $$.icon, color: $$.color, size: ($$.size ?? 24) })
-  }.width(46).height(46).padding(0).backgroundColor(Color.Transparent)
-    .attributeModifier(new IconPress()).accessibilityText($$.label).onClick($$.tap)
+  IconAction({ symbol: $$.icon, label: $$.label, ink: $$.color, extent: ($$.size ?? 24), trigger: $$.tap })
 }
 
 @Builder

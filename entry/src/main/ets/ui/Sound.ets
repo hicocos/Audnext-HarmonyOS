@@ -76,6 +76,42 @@ export struct SpeedOptions {
 }
 
 @ComponentV2
+struct EffectOption {
+  @Param @Require preset: SoundPreset;
+  @Event choose: () => void = () => {};
+  @Local measured: number = 76;
+
+  build() {
+    Stack({ alignContent: Alignment.TopStart }) {
+      Row({ space: 12 }) {
+        Column({ space: 3 }) {
+          Text(this.preset.label).fontWeight(600).fontSize(16).fontColor(r.prefs.effect === this.preset.key ? r.p.primary : r.p.ink)
+          caption({ text: this.preset.tip, color: r.prefs.effect === this.preset.key ? r.p.word : r.p.muted, size: 13 })
+        }.alignItems(HorizontalAlign.Start).layoutWeight(1)
+        Row({ space: 3 }) {
+          if (r.prefs.effect === this.preset.key) {
+            glyph({ icon: $r('app.media.ic_check'), color: r.p.onPrimary, size: 16 })
+          }
+          Text(r.prefs.effect === this.preset.key ? '使用中' : '使用').fontSize(13).fontWeight(500)
+            .fontColor(r.prefs.effect === this.preset.key ? r.p.onPrimary : r.p.ink)
+        }.constraintSize({ minWidth: 64 }).justifyContent(FlexAlign.Center).padding({ left: 12, right: 12, top: 6, bottom: 6 })
+          .backgroundColor(r.prefs.effect === this.preset.key ? r.p.primary : Color.Transparent).borderRadius(22)
+          .border({ width: r.prefs.effect === this.preset.key ? 0 : 1, color: alpha(r.p.muted, 0.52) })
+      }.width('100%').constraintSize({ minHeight: 76 }).padding({ left: 16, right: 16, top: 13, bottom: 13 })
+        .backgroundColor(r.prefs.effect === this.preset.key ? r.p.selected : r.p.light).borderRadius(16)
+        .onAreaChange((_: Area, area: Area) => { this.measured = Number(area.height); })
+        .accessibilityGroup(true).onClick(() => this.choose())
+      if (r.prefs.effect === this.preset.key) {
+        Row().width('100%').height(this.measured).borderRadius(16).backgroundColor(alpha(r.p.primary, 0.08))
+          .border({ width: 1.5, color: alpha(r.p.primary, 0.78), radius: 16 })
+          .position({ x: 0, y: 0 }).geometryTransition('reader-effect-highlight')
+          .hitTestBehavior(HitTestMode.None).accessibilityLevel('no')
+      }
+    }.width('100%')
+  }
+}
+
+@ComponentV2
 export struct SoundPanel {
   @Local volume: number = r.prefs.volume;
 
@@ -88,27 +124,6 @@ export struct SoundPanel {
     this.getUIContext().animateTo({ duration: 250, curve: curves.interpolatingSpring(0, 1, 510, 42) }, () => {
       r.settings(p => { p.effect = key; });
     });
-  }
-
-  @Builder
-  option($$: SoundPreset) {
-    Row({ space: 12 }) {
-      Column({ space: 3 }) {
-        Text($$.label).fontWeight(600).fontSize(16).fontColor(r.prefs.effect === $$.key ? r.p.primary : r.p.ink)
-        caption({ text: $$.tip, color: r.prefs.effect === $$.key ? r.p.word : r.p.muted, size: 13 })
-      }.alignItems(HorizontalAlign.Start).layoutWeight(1)
-      Row({ space: 3 }) {
-        if (r.prefs.effect === $$.key) {
-          glyph({ icon: $r('app.media.ic_check'), color: r.p.onPrimary, size: 16 })
-        }
-        Text(r.prefs.effect === $$.key ? '使用中' : '使用').fontSize(13).fontWeight(500)
-          .fontColor(r.prefs.effect === $$.key ? r.p.onPrimary : r.p.ink)
-      }.constraintSize({ minWidth: 64 }).justifyContent(FlexAlign.Center).padding({ left: 12, right: 12, top: 6, bottom: 6 })
-        .backgroundColor(r.prefs.effect === $$.key ? r.p.primary : Color.Transparent).borderRadius(22)
-        .border({ width: r.prefs.effect === $$.key ? 0 : 1, color: alpha(r.p.muted, 0.52) })
-    }.width('100%').constraintSize({ minHeight: 76 }).padding({ left: 16, right: 16, top: 13, bottom: 13 })
-      .backgroundColor(r.prefs.effect === $$.key ? r.p.selected : r.p.light).borderRadius(16)
-      .accessibilityGroup(true).onClick(() => this.choose($$.key))
   }
 
   @Builder
@@ -131,15 +146,7 @@ export struct SoundPanel {
         List({ space: 10 }) {
           ForEach(effects, (preset: SoundPreset) => {
             ListItem() {
-              Stack() {
-                this.option({ key: preset.key, label: preset.label, tip: preset.tip })
-                if (r.prefs.effect === preset.key) {
-                  Row().width('100%').height('100%').borderRadius(16).backgroundColor(alpha(r.p.primary, 0.08))
-                    .border({ width: 1.5, color: alpha(r.p.primary, 0.78), radius: 16 })
-                    .position({ x: 0, y: 0 }).geometryTransition('reader-effect-highlight')
-                    .hitTestBehavior(HitTestMode.None).accessibilityLevel('no')
-                }
-              }.width('100%')
+              EffectOption({ preset: preset, choose: () => this.choose(preset.key) })
             }
           }, (preset: SoundPreset) => preset.key)
           ListItem() {
