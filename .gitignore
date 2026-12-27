@@ -20,6 +20,16 @@ local.properties
 .env*
 .DS_Store
 signing/
+dist/
+__pycache__/
+*.pyc
+*.pfx
+*.keystore
+*.p8
+*.der
+*.crt
+*.profile
+*.mobileprovision
 
 **/.cxx/
 **/.externalNativeBuild/
