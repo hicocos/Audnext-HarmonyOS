@@ -35,15 +35,43 @@ function entity(raw: string, code: string): string {
   return String.fromCodePoint(n);
 }
 
+// Advance past non-visible blocks once. Repeated, unterminated script tags
+// must not rescan the whole description for every possible opening tag.
+function descriptionBody(text: string): string {
+  const tags = /<!--|<[a-z!/][^<>]{0,4096}>/gi;
+  const lines: string[] = [];
+  const part: string[] = [];
+  let cursor = 0;
+  let match = tags.exec(text);
+  if (!match) return text;
+  const paragraph = (): void => {
+    const content = part.join('').trim();
+    if (content) lines.push(content);
+    part.length = 0;
+  };
+  while (match) {
+    const token = match[0];
+    part.push(text.slice(cursor, match.index));
+    if (token === '<!--') {
+      const stop = text.indexOf('-->', tags.lastIndex);
+      tags.lastIndex = stop < 0 ? text.length : stop + 3;
+    } else if (/^<(script|style)\b/i.test(token)) {
+      const end = /^<script/i.test(token) ? /<\/script\s*>/gi : /<\/style\s*>/gi;
+      end.lastIndex = tags.lastIndex;
+      tags.lastIndex = end.exec(text) ? end.lastIndex : text.length;
+    } else if (/^<br\b/i.test(token)) part.push('\n');
+    else if (/^<\/?(?:p|div|h[1-6]|ul|ol|li|blockquote|tr|section|article)\b/i.test(token)) paragraph();
+    cursor = tags.lastIndex;
+    match = tags.exec(text);
+  }
+  part.push(text.slice(cursor));
+  paragraph();
+  return lines.join('\n').replace(/&(#\d{1,7}|#x[0-9a-f]{1,6}|[a-z]{2,12});/gi, entity);
+}
+
 // Convert descriptions to plain text only. Never render station HTML in a Web view.
 export function albumDescription(raw: string): string {
-  let text = raw.replace(/\r\n?/g, '\n');
-  if (/<[a-z!/][^<>]{0,4096}>/i.test(text)) {
-    text = text.replace(/<!--[\s\S]*?-->/g, '').replace(/<(script|style)\b[^>]*>[\s\S]*?<\/\1\s*>/gi, '')
-      .replace(/<br\b[^<>]*>/gi, '\n').replace(/<\/?(?:p|div|h[1-6]|ul|ol|li|blockquote|tr|section|article)\b[^<>]*>/gi, '\u0001')
-      .replace(/<[a-z!/][^<>]{0,4096}>/gi, '').replace(/[ \t]*\u0001(?:\s*\u0001)*[ \t]*/g, '\n')
-      .replace(/&(#\d{1,7}|#x[0-9a-f]{1,6}|[a-z]{2,12});/gi, entity);
-  }
+  const text = descriptionBody(raw.replace(/\r\n?/g, '\n'));
   return text.replace(/\x60r\x60n/g, '\n').replace(/\x60n\x60n/g, '\n\n')
     .replace(/\x60n(?![a-zA-Z0-9_\x60])/g, '\n').trim();
 }
