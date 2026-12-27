@@ -16,17 +16,26 @@ export struct NoteEditor {
   @Param @Require original: Bookmark | undefined;
   @Local draft: string = '';
   @Local deleting: boolean = false;
+  @Local discard: boolean = false;
 
   aboutToAppear(): void {
     this.draft = this.original?.note ?? '';
   }
 
+  private close(): void {
+    if (this.draft !== (this.original?.note ?? '')) this.discard = true;
+    else r.panel = '';
+  }
+
   build() {
-    if (this.deleting) {
+    if (this.discard) {
+      ConfirmSheet({ title: '放弃当前修改？', label: '放弃', description: '尚未保存的笔记内容会丢失。',
+        dismiss: () => { this.discard = false; }, confirm: () => { r.panel = ''; } })
+    } else if (this.deleting) {
       ConfirmSheet({ title: '删除书签', description: '删除《' + this.book.title + '》在 ' + clock(this.point.book_ms) + ' 的书签和笔记？',
         label: '删除', dismiss: () => { this.deleting = false; }, confirm: () => r.run(() => r.saveMark('', true)) })
     } else {
-      ReaderSheet({ title: this.original ? '编辑书签' : '写笔记' }) {
+      ReaderSheet({ title: this.original ? '编辑书签' : '写听书笔记', dismiss: () => this.close() }) {
         Text(this.book.title).width('100%').fontColor(r.p.ink).fontSize(16).fontWeight(600).maxLines(2)
         Text(bookmarkText('', this.point, this.book.title, this.book.timeline)).width('100%').fontColor(r.p.muted)
           .fontSize(14).margin({ top: 6, bottom: 12 }).maxLines(2)

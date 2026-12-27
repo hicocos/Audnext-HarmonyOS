@@ -258,3 +258,20 @@ test('a slow deactivation is shared, and logout clears only the active selection
   assert.equal(db.read('@device','settings','active'), undefined)
   assert.deepEqual(db.read(owner, 'notes', 'one'), {comment:'kept'})
 })
+
+test('system back lets the active editor confirm discarded changes before leaving its route', () => {
+  const r = reader()
+  r.go('collection', 'id')
+  r.panel = 'editList'
+  let warned = false
+  r.sheetBack = () => {warned = true; return true}
+  assert.ok(r.back() && warned)
+  assert.equal(r.panel, 'editList')
+  assert.equal(r.routes.length, 1)
+  r.sheetBack = () => false
+  assert.ok(r.back())
+  assert.equal(r.panel, '')
+  assert.equal(r.routes.length, 1)
+  assert.ok(r.back())
+  assert.equal(r.routes.length, 0)
+})

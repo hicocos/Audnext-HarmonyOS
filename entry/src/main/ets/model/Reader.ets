@@ -101,6 +101,7 @@ export class Reader {
   @Trace editingAt?: Point;
   @Trace loginKey: number = 0;
   loginBack?: () => boolean;
+  sheetBack?: () => boolean;
   context?: common.UIAbilityContext;
   db?: Store;
   client?: Client;
@@ -591,6 +592,7 @@ export class Reader {
   }
 
   private resetNavigation(): void {
+    this.sheetBack = undefined;
     this.routes = [];
     this.tab = 0;
     this.shelf = 0;
@@ -847,6 +849,7 @@ export class Reader {
   back(): boolean {
     if (this.busy || this.closing) return true;
     if (this.panel) {
+      if (this.sheetBack?.()) return true;
       if (this.panel === 'sharedSite') this.incoming = undefined;
       if (this.panel === 'reviewCopies' || this.panel === 'organizeCopies') this.copyBatch?.reset();
       this.panel = '';

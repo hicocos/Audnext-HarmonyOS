@@ -40,9 +40,19 @@ struct Episodes {
   @Local issue: string = '';
   private source: IndexSource = new IndexSource();
   private selectedBook?: Book;
+  private back = (): boolean => {
+    if (r.panel !== 'listPicker' && r.panel !== 'addItems') return false;
+    this.cancel();
+    return true;
+  };
 
   aboutToAppear(): void {
+    r.sheetBack = this.back;
     this.load();
+  }
+
+  aboutToDisappear(): void {
+    if (r.sheetBack === this.back) r.sheetBack = undefined;
   }
 
   private async load(): Promise<void> {
@@ -285,6 +295,7 @@ struct AddItems {
   @Local issue: string = '';
   @Local saving: boolean = false;
   @Local cursor: string = '';
+  @Local discard: boolean = false;
   private requestId: number = 0;
   private timer = -1;
 
@@ -366,7 +377,10 @@ struct AddItems {
   }
 
   build() {
-    if (this.book) {
+    if (this.discard) {
+      ConfirmSheet({ title: '放弃已选内容？', label: '放弃', description: '已选的 ' + this.entries.length + ' 项还未添加到书单。',
+        dismiss: () => { this.discard = false; }, confirm: () => { r.panel = ''; } })
+    } else if (this.book) {
       Episodes({ book: this.book, initial: this.selected.get(this.book.item_id) ?? [],
         existing: this.list.items ?? [], cancel: () => { this.book = undefined; },
         pick: (rows: Entry[]) => {
@@ -374,7 +388,11 @@ struct AddItems {
           this.book = undefined;
         } })
     } else {
-      ReaderSheet({ title: '添加书籍', scroll: false }) {
+      ReaderSheet({ title: '添加书籍', scroll: false, dismiss: () => {
+        if (this.saving) return;
+        if (this.entries.length) this.discard = true;
+        else r.panel = '';
+      } }) {
         Column({ space: 8 }) {
           Search({ value: this.query, placeholder: '在书库中搜索' }).fontColor(r.p.ink).backgroundColor(r.p.light)
             .height(46).placeholderColor(r.p.muted).onChange((value: string) => {
@@ -418,12 +436,22 @@ struct ListEditor {
   @Local issue: string = '';
   @Local saving: boolean = false;
   @Local deleting: boolean = false;
+  @Local discard: boolean = false;
+  private initial: string = '';
   @Local shown: number = 60;
   private scroller = new Scroller();
 
   aboutToAppear(): void {
     this.title = this.list.name ?? '';
     this.rows = albumOrder(this.list.items ?? []);
+    this.initial = this.rows.map((e: Entry) => memberKey(e)).join(',');
+  }
+
+  private close(): void {
+    if (this.saving) return;
+    if (this.title !== this.list.name || this.rows.map((e: Entry) => memberKey(e)).join(',') !== this.initial) {
+      this.discard = true;
+    } else r.panel = '';
   }
 
   private move(index: number, offset: number): void {
@@ -452,11 +480,14 @@ struct ListEditor {
   }
 
   build() {
-    if (this.deleting) {
+    if (this.discard) {
+      ConfirmSheet({ title: '放弃这次调整？', label: '放弃', description: '本次修改的书单名称和顺序尚未保存。',
+        dismiss: () => { this.discard = false; }, confirm: () => { r.panel = ''; } })
+    } else if (this.deleting) {
       ConfirmSheet({ title: '删除书单', label: '删除', description: '删除「' + this.list.name + '」后无法恢复。书籍和收听记录仍会保留。',
         busy: this.saving, confirm: () => this.commit(true), dismiss: () => { this.deleting = false; } })
     } else {
-      ReaderSheet({ title: '编辑书单', scroll: false }) {
+      ReaderSheet({ title: '编辑书单', scroll: false, dismiss: () => this.close() }) {
         Column({ space: 10 }) {
           TextInput({ text: this.title, placeholder: '书单名称' }).height(50).fontSize(16).maxLength(100)
             .backgroundColor(r.p.light).fontColor(r.p.ink).placeholderColor(r.p.muted)

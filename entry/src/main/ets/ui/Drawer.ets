@@ -14,6 +14,21 @@ export struct ReaderSheet {
   @Param scroll: boolean = true;
   @BuilderParam content: () => void;
   @Event dismiss: () => void = () => { r.panel = ''; };
+  private opened = '';
+  private back = (): boolean => {
+    if (r.panel !== this.opened) return false;
+    this.dismiss();
+    return true;
+  };
+
+  aboutToAppear(): void {
+    this.opened = r.panel;
+    r.sheetBack = this.back;
+  }
+
+  aboutToDisappear(): void {
+    if (r.sheetBack === this.back) r.sheetBack = undefined;
+  }
 
   build() {
     Stack({ alignContent: Alignment.Bottom }) {
@@ -73,7 +88,7 @@ export struct ConfirmSheet {
   @Event dismiss: () => void = () => { r.panel = ''; };
 
   build() {
-    ReaderSheet({ title: this.title, dismiss: () => this.dismiss() }) {
+    ReaderSheet({ title: this.title, dismiss: () => { if (!this.busy) this.dismiss(); } }) {
       Text(this.description).width('100%').lineHeight(23).fontSize(15).fontColor(r.p.muted)
         .padding({ left: 4, right: 4 })
       Row({ space: 12 }) {
