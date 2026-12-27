@@ -4,6 +4,7 @@ import { audio } from '@kit.AudioKit';
 import { media } from '@kit.MediaKit';
 import { BusinessError, deviceInfo, systemDateTime } from '@kit.BasicServicesKit';
 import { MediaResource } from '../core/Models';
+import { Cancellation } from '../core/Cancel';
 import { Client, NetworkError } from '../core/Site';
 import { AudioOutput, DecodeError, OutputEvents, ProcessingError } from '../core/Player';
 import { ORIGINAL } from '../core/AudioSettings';
@@ -399,6 +400,10 @@ export class HarmonyOutput implements AudioOutput {
       this.soundIssue = '这段音频暂不支持自定义处理，已用原声 ' + this.actualRate + '× 播放';
     }
     this.current?.setSpeed(playbackSpeed(this.actualRate));
+  }
+
+  prefetch(source: MediaResource, version: string, signal: Cancellation): void {
+    this.loop.prefetch(source, version, this.client, signal);
   }
 
   buffered(): boolean {

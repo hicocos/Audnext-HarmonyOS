@@ -1,6 +1,7 @@
 import { socket } from '@kit.NetworkKit';
 import { MediaStream, MediaSink, readRequest } from '../core/Media';
 import { Client } from '../core/Site';
+import { Cancellation } from '../core/Cancel';
 import { MediaResource } from '../core/Models';
 import { decode, randomId, utf8 } from './Network';
 
@@ -87,12 +88,21 @@ class Connection implements MediaSink {
   }
 }
 
+interface PendingStream {
+  source: MediaResource;
+  version: string;
+  client: Client;
+  stream: MediaStream;
+  detach: () => void;
+}
+
 /**
  * AVPlayer sees one short-lived opaque URL. No remote URL, cookie, redirect or server-supplied
  * HTTP header is given to the decoder. A new track revokes the previous capability.
  */
 export class Loopback {
   private server?: socket.TCPSocketServer;
+  private pending?: PendingStream;
   private opening?: Promise<void>;
   private peers = new Set<Connection>();
   host: string = '';
@@ -118,6 +128,25 @@ export class Loopback {
     this.server = server;
   }
 
+  private discard(): void {
+    this.pending?.detach();
+    this.pending?.stream.stop();
+    this.pending = undefined;
+  }
+
+  prefetch(source: MediaResource, version: string, client: Client, signal: Cancellation): void {
+    if (!this.server || !this.host || signal.stopped) return;
+    this.discard();
+    const stream = new MediaStream(source, version, client, this.host, randomId(),
+      (value: string): ArrayBuffer => utf8(value).buffer as ArrayBuffer);
+    const detach = signal.listen(() => {
+      if (this.pending?.stream === stream) this.discard();
+    });
+    this.pending = { source, version, client, stream, detach };
+    // On a miss, the normal stream path will fetch the data on demand.
+    stream.warm().catch(() => {});
+  }
+
   async open(source: MediaResource, version: string, client: Client): Promise<string> {
     if (!this.server) {
       if (!this.opening) this.opening = this.bind();
@@ -128,8 +157,17 @@ export class Loopback {
       }
     }
     this.stop();
-    this.current = new MediaStream(source, version, client, this.host, randomId(),
-      (value: string): ArrayBuffer => utf8(value).buffer as ArrayBuffer);
+    const next = this.pending;
+    if (next && next.source === source && next.client === client && next.version === version) {
+      next.detach();
+      this.pending = undefined;
+      this.current = next.stream;
+      this.current.activate();
+    } else {
+      this.discard();
+      this.current = new MediaStream(source, version, client, this.host, randomId(),
+        (value: string): ArrayBuffer => utf8(value).buffer as ArrayBuffer);
+    }
     return 'http://' + this.host + this.current.path;
   }
 
@@ -145,6 +183,7 @@ export class Loopback {
   }
 
   destroy(): void {
+    this.discard();
     this.stop();
     this.server?.off('connect');
     this.server?.off('error');

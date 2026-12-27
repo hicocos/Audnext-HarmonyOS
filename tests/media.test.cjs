@@ -146,3 +146,31 @@ test('direct stream bounds memory, validates ETag and only marks continuous cove
   assert.deepEqual(result.bytes.map(chunk => chunk.length), [40000, 524288, 115712])
   await assert.rejects(stream.serve({ method: 'GET', path: '/unknown/audio.mp3' }, result))
 })
+
+test('preloading validates the prefix and fMP4 setup without delivering or refetching them', async () => {
+  const {client,requests} = fixture((req,path) => {
+    if (path.endsWith('/one')) {
+      assert.equal(req.headers.Range,'bytes=0-262143')
+      return response(new Uint8Array(262144).fill(7),206,[],{'content-range':'bytes 0-262143/640000',etag:source.etag})
+    }
+    return response(path.endsWith('/list') ? new TextEncoder().encode(playlist) : new Uint8Array([4,5,6]))
+  })
+  const direct = new MediaStream(source,'v1',client,host,'start',encode)
+  await direct.warm()
+  direct.activate()
+  const out = sink()
+  await direct.serve({method:'GET',path:direct.path,range:'bytes=50-60'},out)
+  assert.equal(out.bytes[0].length,11)
+  assert.equal(out.bytes[0][0],7)
+  assert.equal(direct.complete(),false)
+  direct.stop()
+  const stream = new MediaStream({kind:'manifests',url:'/api/v1/media/v1/manifests/list'},'v1',client,host,'next',encode)
+  await stream.warm()
+  stream.activate()
+  assert.equal(stream.complete(),false)
+  assert.equal(requests.length,4)
+  for (const path of [stream.path,'/next/0.mp4','/next/1.m4s']) await stream.serve({method:'GET',path},sink())
+  assert.equal(requests.length,4)
+  assert.equal(stream.complete(),true)
+  stream.stop()
+})

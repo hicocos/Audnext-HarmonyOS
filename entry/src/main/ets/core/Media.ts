@@ -137,6 +137,10 @@ export class MediaStream {
   private contiguous: number = 0;
   private cacheIndex: number = -1;
   private cached?: ArrayBuffer;
+  private prefix?: ArrayBuffer;
+  private init?: ArrayBuffer;
+  private prepared?: Playlist;
+  private warmup?: Cancellation;
   private stopped: boolean = false;
   private readonly signal = new Cancellation();
 
@@ -152,9 +156,47 @@ export class MediaStream {
     this.path = this.root + (source.kind === 'manifests' ? 'audio.m3u8' : 'audio.' + extension(safeMime(source.content_type)));
   }
 
+  // A speculative stream has its own nonce, but isn't exposed to the decoder
+  // until it wins the handoff. Downloaded bytes do not count as delivered.
+  async warm(): Promise<void> {
+    if (this.warmup || this.stopped) return;
+    const signal = new Cancellation();
+    this.warmup = signal;
+    const path = this.source.url;
+    if (this.source.kind === 'manifests') {
+      const response = await this.client.media(path, 512 * 1024, undefined, undefined, signal);
+      signal.check();
+      const list = rewriteManifest(this.client.decode(response.data), this.version, 'http://' + this.host + this.root);
+      this.prepared = list;
+      const init = await this.client.media(list.urls[0], 256 * 1024, undefined, undefined, signal);
+      signal.check();
+      this.init = init.data;
+      const data = await this.client.media(list.urls[1], 1024 * 1024, undefined, undefined, signal);
+      signal.check();
+      this.cached = data.data;
+      this.cacheIndex = 1;
+      return;
+    }
+    const total = this.source.length_bytes ?? 0;
+    if (!Number.isSafeInteger(total) || total <= 0) return;
+    const end = Math.min(256 * 1024, total) - 1;
+    const result = await this.client.media(path, Math.max(16384, end + 1), 'bytes=0-' + end, undefined, signal);
+    signal.check();
+    this.prefix = validateChunk(result, { start: 0, end }, total, this.source.etag);
+  }
+
+  activate(): void {
+    // Never make a user-initiated transition wait for a speculative download.
+    this.warmup?.cancel();
+  }
+
   stop(): void {
     this.stopped = true;
     this.signal.cancel();
+    this.warmup?.cancel();
+    this.prefix = undefined;
+    this.init = undefined;
+    this.prepared = undefined;
     this.cached = undefined;
   }
 
@@ -194,7 +236,10 @@ export class MediaStream {
       return;
     }
     if (req.path === this.path) {
-      if (!this.playlist?.final) {
+      if (this.prepared) {
+        this.playlist = this.prepared;
+        this.prepared = undefined;
+      } else if (!this.playlist?.final) {
         const result = await this.fetch(this.source.url, 512 * 1024);
         const next = rewriteManifest(this.client.decode(result.data), this.version, 'http://' + this.host + this.root);
         const prior = this.playlist;
@@ -212,7 +257,7 @@ export class MediaStream {
     const index = Number(name.split('.')[0]);
     const segment = this.playlist?.urls[index];
     if (!segment || name !== index + (index === 0 ? '.mp4' : '.m4s')) throw new Error('未知的音频分片');
-    let data = this.cacheIndex === index ? this.cached : undefined;
+    let data = index === 0 && this.init ? this.init : this.cacheIndex === index ? this.cached : undefined;
     if (!data) {
       data = (await this.fetch(segment, 8 * 1024 * 1024)).data;
       this.cached = data;
@@ -237,9 +282,15 @@ export class MediaStream {
     }
     let start = range.start;
     while (start <= range.end && sink.active() && !this.stopped) {
-      const end = Math.min(start + 512 * 1024 - 1, range.end);
-      const res = await this.fetch(this.source.url, Math.max(16384, end - start + 1), 'bytes=' + start + '-' + end);
-      const data = validateChunk(res, { start, end }, total, this.source.etag);
+      let end = Math.min(start + 512 * 1024 - 1, range.end);
+      let data: ArrayBuffer;
+      if (this.prefix && start < this.prefix.byteLength) {
+        end = Math.min(end, this.prefix.byteLength - 1);
+        data = this.prefix.slice(start, end + 1);
+      } else {
+        const res = await this.fetch(this.source.url, Math.max(16384, end - start + 1), 'bytes=' + start + '-' + end);
+        data = validateChunk(res, { start, end }, total, this.source.etag);
+      }
       if (!sink.active() || this.stopped) break;
       if (!sent) {
         await sink.headers(req.range ? 206 : 200, mime, range.end - range.start + 1, req.range ? label : undefined);

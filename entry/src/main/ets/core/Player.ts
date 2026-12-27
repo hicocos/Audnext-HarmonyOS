@@ -32,6 +32,7 @@ export interface AudioOutput {
   soundIssue?: string;
   gain?(scale: number): void;
   buffered(): boolean;
+  prefetch?(source: MediaResource, version: string, signal: Cancellation): void;
   cancelPending?(): void;
   release(): Promise<void>;
   now(): number;
@@ -293,6 +294,7 @@ export class Player {
 
   private supersede(): number {
     const id = ++this.generation;
+    this.waiting?.cancel.cancel();
     this.signal.cancel();
     this.signal = new Cancellation();
     this.output.cancelPending?.();
@@ -1080,8 +1082,10 @@ export class Player {
     const promise = this.api.select(active.session, point, window.targetId, active.forceTrack === point.track_id, signal)
       .then(result => this.api.ready(result, current, () => {}, signal))
       .then(result => {
-        mediaWindow(result, point, true);
-        return current() ? result : undefined;
+        const next = mediaWindow(result, point, true);
+        if (!current()) return undefined;
+        this.output.prefetch?.(next.source, point.media_version_id, signal);
+        return result;
       })
       .catch(() => undefined) // PLAYBACK_TARGET_CHANGED, or an interrupted speculative request.
       .finally(detach);
