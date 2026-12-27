@@ -12,6 +12,13 @@ interface OptionArgs {
 export struct ReaderSheet {
   @Param @Require title: string;
   @Param scroll: boolean = true;
+  @Param startSignal: number = 0;
+  private contentScroll = new Scroller();
+
+  @Monitor('startSignal')
+  startPanel(): void {
+    if (this.scroll) this.contentScroll.scrollTo({ xOffset: 0, yOffset: 0 });
+  }
   @BuilderParam content: () => void;
   @Event dismiss: () => void = () => { r.panel = ''; };
   private opened = '';
@@ -42,7 +49,7 @@ export struct ReaderSheet {
         }.width('100%').constraintSize({ minHeight: 54 }).padding({ left: 21, right: 7 })
           .gesture(PanGesture({ direction: PanDirection.Down, distance: 30 }).onActionEnd(() => this.dismiss()))
         if (this.scroll) {
-          Scroll() {
+          Scroll(this.contentScroll) {
             Column() {
               this.content()
             }.width('100%').padding({ bottom: r.bottom + 19, left: 19, right: 19 })
