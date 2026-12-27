@@ -1,3 +1,4 @@
+import { TabBody } from './TabBody';
 import { DownloadCenter } from './DownloadCenter';
 import { Book, Collection, TrackFavorite } from '../core/Models';
 import { allPages, listCount } from '../core/Library';
@@ -235,19 +236,23 @@ export struct ShelfPage {
       Column() {
         Segments({ labels: r.showDownloads ? ['在听', '收藏', '书单', r.mayDownload ? '下载' : '本机'] :
           ['在听', '收藏', '书单'], index: r.shelf, choose: (i: number) => this.switchPage(i) })
-        if (r.shelf === 3 && r.showDownloads) {
-          DownloadCenter({ embedded: true }).layoutWeight(1)
-        } else {
-        Refresh({ refreshing: this.pulling }) {
-          Scroll(this.scroller) {
-            this.content()
-          }.width('100%').height('100%').align(Alignment.Top).scrollBar(BarState.Off)
-            .onReachEnd(() => { this.shown += 36; })
-        }.layoutWeight(1).onRefreshing(() => {
-          this.pulling = true;
-          this.data.shelf(r.shelf).finally(() => { this.pulling = false; });
-        })
-        }
+        Column() {
+          TabBody({ index: r.shelf, count: r.showDownloads ? 4 : 3, choose: (i: number) => this.switchPage(i) }) {
+            if (r.shelf === 3 && r.showDownloads) {
+              DownloadCenter({ embedded: true }).layoutWeight(1)
+            } else {
+              Refresh({ refreshing: this.pulling }) {
+                Scroll(this.scroller) {
+                  this.content()
+                }.width('100%').height('100%').align(Alignment.Top).scrollBar(BarState.Off)
+                  .onReachEnd(() => { this.shown += 36; })
+              }.layoutWeight(1).onRefreshing(() => {
+                this.pulling = true;
+                this.data.shelf(r.shelf).finally(() => { this.pulling = false; });
+              })
+            }
+          }
+        }.layoutWeight(1)
       }.padding({ left: 19, right: 19 }).layoutWeight(1)
     }.width('100%').height('100%')
   }

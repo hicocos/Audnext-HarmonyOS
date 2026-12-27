@@ -1,3 +1,4 @@
+import { TabBody } from './TabBody';
 import { Book, Bookmark, Page, Person, Progress as ServerProgress, statusText } from '../core/Models';
 import { catalog } from '../core/Library';
 import { BookClock, clock } from '../core/Timeline';
@@ -140,6 +141,11 @@ export struct DetailPage {
     } catch (e) {
       this.marksError = explain(e as Error);
     }
+  }
+
+  private choose(index: number): void {
+    this.tab = index;
+    if (index === 2) this.loadRelated();
   }
 
   private async loadRelated(): Promise<void> {
@@ -398,17 +404,18 @@ export struct DetailPage {
             if (!this.hideLink && this.shared?.at !== undefined) { this.sharedTime({ book: $$.book }) }
             if (this.time) {
               Column() {
-                Segments({ labels: ['目录', '书签', '相关作品'], index: this.tab, choose: (i: number) => {
-                  this.tab = i;
-                  if (i === 2) this.loadRelated();
-                } })
+                Segments({ labels: ['目录', '书签', '相关作品'], index: this.tab, choose: (i: number) => this.choose(i) })
               }.width('100%').padding({ top: 10, bottom: 10 })
-              Stack() {
-                Chapters({ book: $$.book, time: this.time, at: this.current(), marks: this.marks,
-                  reveal: () => { this.overview.scrollEdge(Edge.Bottom); } })
-                  .visibility(this.tab === 0 ? Visibility.Visible : Visibility.Hidden)
-                this.bookmarks({ book: $$.book, time: this.time })
-                this.relatedBooks()
+              Column() {
+                TabBody({ index: this.tab, count: 3, motion: false, choose: (i: number) => this.choose(i) }) {
+                  Stack() {
+                    Chapters({ book: $$.book, time: this.time, at: this.current(), marks: this.marks,
+                      reveal: () => { this.overview.scrollEdge(Edge.Bottom); } })
+                      .visibility(this.tab === 0 ? Visibility.Visible : Visibility.Hidden)
+                    this.bookmarks({ book: $$.book, time: this.time })
+                    this.relatedBooks()
+                  }.width('100%').height('100%')
+                }
               }.width('100%').height(this.subHeight)
             }
           }.width('100%').padding({ left: 19, right: 19 })

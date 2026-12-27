@@ -1,3 +1,4 @@
+import { TabBody } from './TabBody';
 import { VERSION } from '../core/Release';
 import { sleepSetting } from './Sleep';
 import { effectLabel } from '../core/AudioSettings';
@@ -241,16 +242,20 @@ export struct SettingsPage {
       Column() {
         Segments({ labels: ['外观', '播放', '工具', '网络'], index: this.tab, choose: (i: number) => { this.tab = i; } })
       }.width('100%').padding({ top: 4, left: 19, right: 19, bottom: 4 })
-      ForEach([this.tab], (tab: number) => {
-        Scroll() {
-          Column() {
-            if (tab === 0) { this.styleOptions() }
-            else if (tab === 1) { this.playback() }
-            else if (tab === 2) { this.tools() }
-            else { this.network() }
-          }.width('100%').padding({ left: 19, right: 19, bottom: reach() })
-        }.layoutWeight(1).width('100%').scrollBar(BarState.Off).align(Alignment.Top)
-      }, (i: number) => String(i))
+      Column() {
+        TabBody({ index: this.tab, count: 4, choose: (i: number) => { this.tab = i; } }) {
+          ForEach([this.tab], (tab: number) => {
+            Scroll() {
+              Column() {
+                if (tab === 0) { this.styleOptions() }
+                else if (tab === 1) { this.playback() }
+                else if (tab === 2) { this.tools() }
+                else { this.network() }
+              }.width('100%').padding({ left: 19, right: 19, bottom: reach() })
+            }.layoutWeight(1).width('100%').scrollBar(BarState.Off).align(Alignment.Top)
+          }, (i: number) => String(i))
+        }
+      }.layoutWeight(1)
     }.height('100%').width('100%').constraintSize({ maxWidth: 660 })
   }
 }

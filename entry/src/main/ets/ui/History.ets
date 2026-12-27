@@ -1,3 +1,4 @@
+import { TabBody } from './TabBody';
 import { Book, Device, Page } from '../core/Models';
 import { Checkpoint, Period, periods, stamp } from '../core/History';
 import { allPages, catalog, params } from '../core/Library';
@@ -25,6 +26,12 @@ export struct HistoryPage {
 
   aboutToAppear(): void {
     this.switchTo(r.connected ? 0 : 2);
+  }
+
+  private choose(index: number): void {
+    if (this.tab === index) return;
+    this.scroller.scrollToIndex(0);
+    this.switchTo(index);
   }
 
   private switchTo(tab: number): void {
@@ -77,41 +84,42 @@ export struct HistoryPage {
     Column() {
       header({ title: '收听历史' })
       Column() {
-        Segments({ labels: ['已听完', '在听', '本机记录'], index: this.tab, choose: (i: number) => {
-          this.scroller.scrollToIndex(0);
-          this.switchTo(i);
-        } })
-        List({ scroller: this.scroller }) {
-          if (this.tab === 2) {
-            if (!this.records.length) {
-              ListItem() { hint({ title: '此设备没有收听记录' }) }
-            }
-            ForEach(this.records, (v: Resume) => {
-              ListItem() {
-                BookRow({ book: v.book, subtitle: stamp(v.at) + ' · ' + clock(v.position.book_ms) + (v.pending ? ' · 本机进度' : ''),
-                  open: () => r.go('activity', v.book.item_id, v.book.title) })
+        Segments({ labels: ['已听完', '在听', '本机记录'], index: this.tab, choose: (i: number) => this.choose(i) })
+        Column() {
+          TabBody({ index: this.tab, count: 3, choose: (i: number) => this.choose(i) }) {
+            List({ scroller: this.scroller }) {
+              if (this.tab === 2) {
+                if (!this.records.length) {
+                  ListItem() { hint({ title: '此设备没有收听记录' }) }
+                }
+                ForEach(this.records, (v: Resume) => {
+                  ListItem() {
+                    BookRow({ book: v.book, subtitle: stamp(v.at) + ' · ' + clock(v.position.book_ms) + (v.pending ? ' · 本机进度' : ''),
+                      open: () => r.go('activity', v.book.item_id, v.book.title) })
+                  }
+                }, (v: Resume) => v.book.item_id + '/' + v.at + '/' + v.pending)
+                if (this.moreLocal) {
+                  ListItem() { link({ label: '加载更多', tap: () => this.local(true) }) }
+                }
+              } else {
+                ForEach(this.books, (book: Book) => {
+                  ListItem() { BookRow({ book: book, open: () => r.go('activity', book.item_id, book.title) }) }
+                }, (book: Book) => book.item_id + '/' + book.card?.progress_ms)
+                if (this.error) {
+                  ListItem() { failure({ message: this.error, retry: () => this.load() }) }
+                } else if (this.busy) {
+                  ListItem() { loading({}) }
+                } else if (!this.books.length) {
+                  ListItem() { hint({ title: '暂无记录' }) }
+                } else if (this.next) {
+                  ListItem() { link({ label: '加载更多', tap: () => this.load() }) }
+                }
               }
-            }, (v: Resume) => v.book.item_id + '/' + v.at + '/' + v.pending)
-            if (this.moreLocal) {
-              ListItem() { link({ label: '加载更多', tap: () => this.local(true) }) }
-            }
-          } else {
-            ForEach(this.books, (book: Book) => {
-              ListItem() { BookRow({ book: book, open: () => r.go('activity', book.item_id, book.title) }) }
-            }, (book: Book) => book.item_id + '/' + book.card?.progress_ms)
-            if (this.error) {
-              ListItem() { failure({ message: this.error, retry: () => this.load() }) }
-            } else if (this.busy) {
-              ListItem() { loading({}) }
-            } else if (!this.books.length) {
-              ListItem() { hint({ title: '暂无记录' }) }
-            } else if (this.next) {
-              ListItem() { link({ label: '加载更多', tap: () => this.load() }) }
-            }
+              ListItem() { Column().height(reach()) }
+            }.width('100%').layoutWeight(1).margin({ top: 14 }).scrollBar(BarState.Off)
+              .onReachEnd(() => { if (this.next && !this.error) this.load(); })
           }
-          ListItem() { Column().height(reach()) }
-        }.width('100%').layoutWeight(1).margin({ top: 14 }).scrollBar(BarState.Off)
-          .onReachEnd(() => { if (this.next && !this.error) this.load(); })
+        }.layoutWeight(1)
       }.width('100%').layoutWeight(1).padding({ left: 19, right: 19, top: 5 })
     }.width('100%').height('100%')
   }
