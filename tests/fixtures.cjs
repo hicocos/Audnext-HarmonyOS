@@ -84,6 +84,14 @@ class MemoryStore {
     this.data.delete(this.key(owner, box, name))
     this.index.delete(this.key(owner, box, name))
   }
+  removeBox(owner, box) {
+    const prefix = this.key(owner, box, '')
+    for (const key of this.data.keys()) {
+      if (!key.startsWith(prefix)) continue
+      this.data.delete(key)
+      this.index.delete(key)
+    }
+  }
   transaction(action) {
     const before = new Map(this.data)
     const index = new Map(this.index)

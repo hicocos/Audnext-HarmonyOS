@@ -1,13 +1,12 @@
 import { timeZone } from '../model/Books';
-import { Book } from '../core/Models';
 import { calendar, DailyBook, dateBefore, dateKey, elapsed, Heard, localDate, pad } from '../core/History';
 import { Listening, ListeningRow, params } from '../core/Library';
 import { ApiError, explain } from '../core/Site';
 import { clock } from '../core/Timeline';
 import { r, Route } from '../model/Reader';
-import { action, alpha, caption, Glass, glyph } from './Theme';
+import { action, alpha, caption, Glass } from './Theme';
 import { backTitle, BookRow, failure, header, hint, link, loading, navRow, progressLine, reach, section, Segments } from './Common';
-import { option, ReaderSheet } from './Drawer';
+import { ConfirmSheet, option, ReaderSheet } from './Drawer';
 
 const weeks = ['一', '二', '三', '四', '五', '六', '日'];
 
@@ -61,13 +60,17 @@ export struct ReportsPage {
   @Local goal: number = 0;
   @Local label: string = '';
   @Local mode: number = 0;
+  @Local clearing: string = '';
   private ticket = 0;
   private timer = -1;
 
   aboutToAppear(): void {
     this.goal = r.books?.dailyGoal ?? 0;
     if (this.route.name !== 'stats') this.range = 30;
-    if (this.route.name === 'calendar') this.current = this.route.arg || this.today;
+    if (this.route.name === 'calendar') {
+      this.current = this.route.arg || this.today;
+      if (!r.connected) this.mode = 1;
+    }
     this.load();
     this.timer = setInterval(() => {
       if (!r.visible || this.route.key !== r.routes[r.routes.length - 1]?.key || this.busy || r.panel) return;
@@ -102,9 +105,10 @@ export struct ReportsPage {
       this.today = current;
     }
     try {
-      if (this.mode === 1) {
+      if (this.mode === 1 || !r.connected) {
         this.stats = localStats(this.range, this.today);
         this.local = true;
+        if (this.mode !== 1) this.issue = '网络未连接，当前显示本机记录';
       } else {
         const data = await client.get<Listening>('me/listening' + params({ days: String(this.range), time_zone: timeZone() }));
         if (id !== this.ticket || client !== r.client) return;
@@ -159,6 +163,20 @@ export struct ReportsPage {
   private selectDay(key: string): void {
     this.current = key;
     this.details = r.journal!.day(key);
+  }
+
+  private clearListening(): void {
+    const journal = r.journal;
+    if (!journal || !this.local || this.mode !== 1 || r.routes[r.routes.length - 1]?.key !== this.route.key) return;
+    try {
+      journal.clearListening(this.clearing || undefined);
+      r.panel = '';
+      this.load(true);
+      r.books?.refreshToday(true);
+      r.message('已清除所选足迹');
+    } catch {
+      r.message('未能清除本机统计，请稍后重试');
+    }
   }
 
   private setGoal(minutes: number): void {
@@ -362,6 +380,10 @@ export struct ReportsPage {
       Row() {
         backTitle({ title: '收听日历' })
         if (this.current !== this.today) { link({ label: '今天', tap: () => this.selectDay(this.today) }) }
+        if (this.local && this.mode === 1 && this.ms.size) {
+          action({ icon: $r('app.media.ic_more_horiz'), label: '管理本机记录', color: r.p.ink,
+            tap: () => { r.panel = 'manageListening'; } })
+        }
       }.width('100%').padding({ left: 6, right: 13 })
     } else { header({ title: '听书统计' }) }
   }
@@ -396,7 +418,21 @@ export struct ReportsPage {
           }.width('100%').padding({ top: 7, left: 19, right: 19, bottom: reach() })
         }.width('100%').layoutWeight(1).scrollBar(BarState.Off).align(Alignment.Top)
       }.width('100%').height('100%').constraintSize({ maxWidth: 720 })
-      if (r.panel === 'goal' && r.routes[r.routes.length - 1]?.key === this.route.key) {
+      if (r.panel === 'manageListening' && this.local && this.mode === 1 && r.routes[r.routes.length - 1]?.key === this.route.key) {
+        ReaderSheet({ title: '管理本机记录' }) {
+          caption({ text: '仅清除本机统计。已同步的足迹、进度和书签都会保留。', color: r.p.muted })
+          if (this.details.length) {
+            navRow({ icon: $r('app.media.ic_event_busy'), name: '清除 ' + dayLabel(this.current) + ' 的足迹',
+              tap: () => { this.clearing = this.current; r.panel = 'clearListening'; } })
+          }
+          navRow({ icon: $r('app.media.ic_delete'), name: '清除全部本机足迹', tint: r.p.danger,
+            tap: () => { this.clearing = ''; r.panel = 'clearListening'; } })
+        }
+      } else if (r.panel === 'clearListening' && this.local && this.mode === 1 && r.routes[r.routes.length - 1]?.key === this.route.key) {
+        ConfirmSheet({ title: this.clearing ? '清除当天足迹' : '清除全部本机足迹', label: '确认清除',
+          description: '将移除' + (this.clearing ? dayLabel(this.clearing) + ' 的时长统计' : '当前账号在此设备上的所有收听时长统计') +
+            '。进度、书签和待同步记录会保留。此操作无法撤销。', confirm: () => this.clearListening() })
+      } else if (r.panel === 'goal' && r.routes[r.routes.length - 1]?.key === this.route.key) {
         ReaderSheet({ title: '每日收听目标' }) {
           caption({ text: '目标保存在这台设备上，达到目标后可以继续收听。', color: r.p.muted })
           ForEach([0, 10, 15, 20, 30, 45, 60, 90, 120], (n: number) => {

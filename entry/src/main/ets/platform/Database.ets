@@ -133,6 +133,10 @@ export class Database implements Store {
     this.db.executeSync('DELETE FROM records WHERE owner=? AND box=? AND name=?', [owner, box, key]);
   }
 
+  removeBox(owner: string, box: string): void {
+    this.db.executeSync('DELETE FROM records WHERE owner=? AND box=?', [owner, box]);
+  }
+
   transaction(action: () => void): void {
     this.db.beginTransaction();
     try {

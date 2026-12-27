@@ -1,7 +1,7 @@
 import { Book, Point, Progress, Session } from './Models';
 import { ApiError, Client, explain, NetworkError, parse, safeId } from './Site';
 import { BookClock, clamp } from './Timeline';
-import { DailyBook, Heard, splitDays } from './History';
+import { DailyBook, Heard, localDate, splitDays } from './History';
 import { Cancellation } from './Cancel';
 import { Services, Store } from './Store';
 
@@ -191,6 +191,20 @@ export class Journal {
 
   day(date: string): DailyBook[] {
     return this.db.list<DailyBook>(this.owner, 'day/' + date).sort((a, b) => b.at - a.at);
+  }
+
+  // These are derived local totals only. Leave the resume point, timeline,
+  // receipt queue, notes and events (including unsent intervals) untouched.
+  clearListening(date?: string): void {
+    this.db.transaction(() => {
+      const dates = date === undefined ? this.days().map(row => row.day) : [date];
+      for (const day of dates) {
+        localDate(day);
+        this.db.removeBox(this.owner, 'day/' + day);
+        this.db.remove(this.owner, 'days', day);
+      }
+    });
+    this.revision++;
   }
 
   receipt(id: string): Receipt | undefined {

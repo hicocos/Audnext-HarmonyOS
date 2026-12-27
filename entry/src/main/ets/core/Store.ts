@@ -5,6 +5,7 @@ export interface Store {
   ranked<T>(owner: string, box: string, minimum: number, limit?: number, offset?: number): T[];
   write<T>(owner: string, box: string, key: string, value: T, priority?: number, group?: string): void;
   remove(owner: string, box: string, key: string): void;
+  removeBox(owner: string, box: string): void;
   transaction(action: () => void): void;
   close?(): Promise<void>;
 }

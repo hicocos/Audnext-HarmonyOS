@@ -42,3 +42,28 @@ test('adjacent listening checkpoints merge across commits, not across jumps and 
   assert.equal(merged[2].latest.event_id,'b')
   assert.equal(periods([a,{...b,client_at:new Date(1700000200000).toISOString()}]).length,2)
 })
+
+test('clearing a calendar date or all local totals never clears another device or playback data', () => {
+  const store = new MemoryStore()
+  const journal = new Journal('me', store, services)
+  journal.open(session)
+  const item = {item_id:'book', title:'海面', media_version_id:'v1'}
+  const at = new Date(2024, 1, 29, 0, 0, 3).getTime()
+  const end = {...point, book_ms:5000, track_ms:5000}
+  journal.record(item, session.branch_id, [{action:'listen', position:end, listened_ms:5000}], at)
+  const recent = journal.recent('book'), pending = journal.pending()
+  store.write('me', 'notes', 'one', {text:'保留'})
+  store.write('other', 'days', '2024-02-29', {day:'2024-02-29', ms:5000})
+  assert.throws(() => journal.clearListening('2024-02-30'), /日期/)
+  journal.clearListening('2024-02-29')
+  assert.equal(journal.dayTotal('2024-02-28'), 2000)
+  assert.deepEqual(journal.day('2024-02-29'), [])
+  assert.equal(journal.dayTotal('2024-02-29'), 0)
+  journal.clearListening()
+  assert.deepEqual(journal.days(), [])
+  assert.deepEqual(journal.day('2024-02-28'), [])
+  assert.equal(journal.pending(), pending)
+  assert.deepEqual(journal.recent('book'), recent)
+  assert.equal(store.read('me','notes','one').text,'保留')
+  assert.equal(store.read('other','days','2024-02-29').ms, 5000)
+})

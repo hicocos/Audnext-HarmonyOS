@@ -158,3 +158,25 @@ sqlTest('idle sync avoids historical scans with 10000 closed branches and 10000 
     assert.deepEqual(journal.working(),[])
   } finally {raw.close()}
 })
+
+sqlTest('local calendar clear is transactional even if removing the second day fails', () => {
+  const {db,raw} = store()
+  db.upgrade(0)
+  try {
+    const journal = new Journal('alice', db, services)
+    for(const day of ['2025-12-24','2025-12-25']) {
+      db.write('alice','days',day,{day,ms:15000})
+      db.write('alice','day/'+day,'book',{book,ms:15000,at:Date.now(),position:point})
+      db.write('bob','day/'+day,'book',{book,ms:13000,at:Date.now(),position:point})
+    }
+    raw.db.exec("CREATE TRIGGER simulate_failure BEFORE DELETE ON records WHEN old.name='2025-12-25' BEGIN SELECT RAISE(ABORT,'test failure'); END")
+    assert.throws(()=>journal.clearListening(),/test failure/)
+    assert.equal(journal.days().length,2)
+    assert.equal(journal.day('2025-12-24')[0].ms,15000)
+    raw.db.exec('DROP TRIGGER simulate_failure')
+    journal.clearListening()
+    assert.equal(journal.days().length,0)
+    assert.equal(journal.day('2025-12-24').length,0)
+    assert.equal(new Journal('bob',db,services).day('2025-12-24')[0].ms,13000)
+  } finally {raw.close()}
+})
