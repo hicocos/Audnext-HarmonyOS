@@ -81,3 +81,76 @@ test('in-flight recent pages do not resurrect a book just hidden by the reader',
   await read
   assert.deepEqual(books.recent, [])
 })
+
+const { Reader } = controller('Reader', {
+  ...platform, './Books': { Books },
+  '../ui/Theme': { Palette: class {}, Preferences: class { speed = 1 } },
+  '../platform/Loopback': { Loopback: class { destroy() {} } },
+  '../platform/Artwork': {}, '../platform/HarmonyOutput': {}, '../platform/SystemControls': {},
+  '../platform/Storage': {networkType: () => 'wifi'}
+})
+
+function reader(wire) {
+  const r = new Reader()
+  r.profile = profile
+  r.client = fixture(wire).client
+  return r
+}
+
+test('offline state hides new downloads while keeping local file management accessible', () => {
+  const r = reader()
+  r.grant(book)
+  assert.ok(r.allowed(book) && r.mayDownload)
+  r.connected = false
+  assert.ok(!r.mayDownload && !r.allowed(book) && !r.showDownloads)
+  r.copies = [{item: book, status: 'paused'}]
+  assert.ok(r.showDownloads)
+})
+
+test('denials are scoped to the library, and a delayed earlier grant cannot restore access', async () => {
+  const slow = deferred()
+  const r = reader((_req, url) => url === 'items/later' ? slow.promise : response({...book, permissions: {play: true, download: false}}))
+  const other = {...book, item_id: 'other', library_id: 'two'}
+  const delayed = {...book, item_id: 'later'}
+  r.grant(other)
+  r.grant(book)
+  const read = r.detail('later')
+  await r.detail('book')
+  slow.resolve(response(delayed))
+  await read
+  assert.ok(!r.allowed(book))
+  assert.ok(!r.allowed(delayed))
+  assert.ok(r.allowed(other))
+})
+
+test('item reads from another identity or foreground period never add download controls', async () => {
+  for (const change of [r => { r.foregroundId++ }, r => { r.client = fixture(() => {}, 'guest').client }]) {
+    const slow = deferred()
+    const r = reader(() => slow.promise)
+    const read = r.detail('book')
+    change(r)
+    slow.resolve(response(book))
+    await read
+    assert.ok(!r.mayDownload)
+  }
+})
+
+test('a foreground refresh checks one prior entitlement per library and avoids duplicate detail requests', async () => {
+  const calls = []
+  const r = reader((_req, url) => {
+    calls.push(url)
+    return response(book)
+  })
+  r.books = { refreshHome() {}, notifications() {} }
+  r.refreshIdentity = async () => {}
+  r.grant(book)
+  r.grant({...book, item_id: 'sibling'})
+  r.grant({...book, item_id: 'other', library_id: 'two'})
+  r.routes = [{ name: 'detail', arg: 'other' }]
+  r.background()
+  r.resume()
+  await new Promise(resolve => setImmediate(resolve))
+  assert.deepEqual(calls, ['items/book'])
+  assert.ok(r.allowed(book))
+  assert.ok(!r.grants.has('sibling') && !r.grants.has('other'))
+})

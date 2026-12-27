@@ -96,11 +96,9 @@ export struct Cover {
   @Param @Require book: Book;
   @Param large: boolean = false;
   @Param radius: number = 11;
-  @Param crop: boolean = false;
   @Param lettering: boolean = true;
   @Event onInk: (color: string) => void = () => {};
   @Local art?: Artwork;
-  @Local waiting: boolean = false;
   private generation: number = 0;
 
   aboutToAppear(): void {
@@ -111,7 +109,10 @@ export struct Cover {
     this.generation++;
   }
 
-  @Monitor('book', 'large')
+  @Computed
+  get connected(): boolean { return r.connected; }
+
+  @Monitor('book', 'large', 'connected')
   changed(): void {
     this.load();
   }
@@ -121,13 +122,11 @@ export struct Cover {
     const path = this.book.cover?.url;
     const cache = r.art;
     this.art = undefined;
-    this.waiting = !!path && !!cache;
     if (path && cache) {
-      const image = await cache.load(path, this.large);
+      const image = await cache.load(path, this.large, !this.connected);
       if (generation !== this.generation || cache !== r.art) return;
       this.art = image;
     }
-    this.waiting = false;
     this.onInk(this.art?.tint ?? coverTint(this.book.title));
   }
 
@@ -135,7 +134,7 @@ export struct Cover {
     Stack() {
       if (this.art) {
         Image(this.art.pixels).width('100%').height('100%').objectFit(ImageFit.Cover).draggable(false)
-      } else if (!this.waiting) {
+      } else {
         Illustration({ title: this.book.title, showTitle: this.lettering })
       }
     }.width('100%').height('100%').backgroundColor(r.p.light)

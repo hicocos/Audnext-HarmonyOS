@@ -2,7 +2,8 @@ import { Download, Downloads, validCopy } from '../core/Downloads';
 import { PageName, PanelName } from '../core/Navigation';
 import { BookLink } from '../core/Sharing';
 import { SleepRecord } from '../core/Practice';
-import { canDownload } from '../core/Library';
+import { canDownload, DownloadGrant, permitted } from '../core/Library';
+import { Cancellation } from '../core/Cancel';
 import { AudioFiles, networkType } from '../platform/Storage';
 import { checkRelease } from '../core/Release';
 import { common, ConfigurationConstant } from '@kit.AbilityKit';
@@ -57,7 +58,10 @@ export class Reader {
   @Trace rememberSleep: boolean = true;
   @Trace sleepRecord?: SleepRecord;
   @Trace copies: Download[] = [];
-  @Trace grants: Map<string, string> = new Map();
+  @Trace grants: Map<string, DownloadGrant> = new Map();
+  private grantSerial = 0;
+  private latestGrant = new Map<string, number>();
+  private denials = new Map<string, number>();
   @Trace connected: boolean = true;
   @Trace waiting: string = "";
   downloads?: Downloads;
@@ -114,6 +118,7 @@ export class Reader {
   private identityRead = 0;
   private foreground: boolean = true;
   private lastAttempt = 0;
+  private lastNetworkCheck = 0;
 
   async boot(context: common.UIAbilityContext, win: window.Window): Promise<void> {
     this.context = context;
@@ -516,7 +521,13 @@ export class Reader {
     const current = site ?? await client.site();
     if (this.client !== client || this.closing || this.identityRead !== id) return;
     this.player?.updateSite(current);
-    if (current.web_download === false || current.maintenance) this.grants.clear();
+    if (this.profile) {
+      const prior = this.profile;
+      this.profile = { origin: prior.origin, userId: prior.userId, deviceId: prior.deviceId,
+        account: prior.account, updated: prior.updated, site: current };
+      this.books?.updateProfile(this.profile);
+    }
+    if (current.web_download === false || current.maintenance) this.clearGrants();
     if (current.web_playback === false && this.audio.book && this.audio.mode !== 'offline') {
       await this.player?.stop();
       if (client === this.client) this.message('站点已关闭在线播放');
@@ -565,7 +576,7 @@ export class Reader {
       await paused;
       this.downloads = undefined;
       this.copies = [];
-      this.grants.clear();
+      this.clearGrants();
       this.checkingFile = false;
       if (logout) await this.sync?.flush().catch(() => {});
       this.sync?.stop();
@@ -631,20 +642,40 @@ export class Reader {
   resume(): void {
     if (this.foreground) return;
     this.foreground = true;
-    this.grants.clear();
     this.connected = networkType() !== 'offline';
-    this.foregroundId++;
-    this.checkAt = 0;
+    this.lastNetworkCheck = Date.now();
+    this.refreshConnection();
     this.pulse();
+  }
+
+  private refreshConnection(): void {
+    const epoch = ++this.foregroundId;
+    this.checkAt = 0;
+    this.ensureShelf();
+    if (!this.connected) return;
     const books = this.books;
     const client = this.client;
     if (client && books) {
+      const samples = new Map<string, string>();
+      this.grants.forEach((grant: DownloadGrant, item: string) => {
+        if (!samples.has(grant.library)) samples.set(grant.library, item);
+      });
+      this.clearGrants();
       this.run(async () => {
         await this.refreshIdentity();
-        if (client !== this.client || !this.profile) return;
+        if (client !== this.client || !this.profile || !this.visible || epoch !== this.foregroundId) return;
         this.player?.refreshPaused();
-        await books.refreshHome();
-        await books.notifications();
+        books.refreshHome();
+        books.notifications();
+        // One previously permitted title per library is sufficient to restore
+        // the download center. Mounted detail pages reload their own titles.
+        for (const item of Array.from(samples.values())) {
+          if (client !== this.client || !this.visible || !this.connected || epoch !== this.foregroundId ||
+            this.profile?.site.web_download === false || this.profile?.site.maintenance) return;
+          if (!this.routes.some((route: Route) => route.name === 'detail' && route.arg === item)) {
+            await this.detail(item).catch(() => {});
+          }
+        }
       });
     }
   }
@@ -670,31 +701,36 @@ export class Reader {
   private pulse(): void {
     if (this.closing) return;
     const downloads = this.downloads;
-    if (downloads && (this.foreground || this.audio.playing) && this.copies.length > 0) {
+    const watching = this.foreground || this.audio.playing;
+    if (this.client && watching && (this.copies.length > 0 || Date.now() - this.lastNetworkCheck >= 3000)) {
+      this.lastNetworkCheck = Date.now();
       const next = networkType() !== 'offline';
       const prior = this.connected;
       this.connected = next;
+      if (prior && !next) this.ensureShelf();
       if (next && !prior) {
         this.checkAt = 0;
-        this.lastAttempt = 0;
+        this.lastAttempt = Date.now();
         this.sync?.flush().catch(() => {});
-        this.books?.refreshHome();
         this.books?.notes.flush().catch(() => {});
+        if (this.visible) this.refreshConnection();
       }
+    }
+    if (downloads && watching && this.copies.length > 0) {
       this.waiting = downloads.waiting();
       if (this.copies.some((v: Download) => v.status === 'queued')) downloads.run();
       const book = this.audio.book;
-      if (next && book && this.audio.mode === 'offline' && !this.checkingFile && Date.now() >= this.checkAt) {
+      if (this.connected && book && this.audio.mode === 'offline' && !this.checkingFile && Date.now() >= this.checkAt) {
         this.checkAt = Date.now() + 600000;
         this.checkingFile = true;
-        downloads.review(book.item_id).catch(() => {}).finally(() => { this.checkingFile = false; });
+        downloads.review(book.item_id).catch(() => {}).finally(() => {
+          if (this.downloads === downloads) this.checkingFile = false;
+        });
       }
-    } else if (this.foreground && this.client && Date.now() > this.lastAttempt + 30000) {
-      this.connected = networkType() !== 'offline';
     }
     this.player?.pulse();
     if (this.audio.timerAt > 0) this.seconds = Math.max(0, Math.ceil((this.audio.timerAt - Date.now()) / 1000));
-    if (this.foreground && Date.now() > this.lastAttempt + 30000 && !this.audio.playing && this.sync) {
+    if (this.foreground && this.connected && Date.now() > this.lastAttempt + 30000 && !this.audio.playing && this.sync) {
       this.lastAttempt = Date.now();
       this.books?.notes.flush().catch(() => {});
       this.sync.flush().catch(() => {});
@@ -806,30 +842,75 @@ export class Reader {
   }
 
   get mayDownload(): boolean {
-    return !!this.profile && this.profile.site.web_download !== false && !this.profile.site.maintenance && this.grants.size > 0;
+    return this.connected && !!this.profile && this.profile.site.web_download !== false &&
+      !this.profile.site.maintenance && this.grants.size > 0;
   }
 
   get showDownloads(): boolean {
     return this.mayDownload || this.copies.length > 0;
   }
 
-  grant(book: Book): void {
-    if (!this.profile || !this.visible || !this.connected) return;
-    if (canDownload(this.profile.site, book)) {
-      this.grants.set(book.item_id, (book.library_id ?? '') + '/' + book.media_version_id);
-    } else {
-      this.grants.delete(book.item_id);
-      if (book.library_id && book.permissions?.download === false) {
-        this.grants.forEach((v: string, k: string) => {
-          if (v.startsWith(book.library_id + '/')) this.grants.delete(k);
-        });
+  private clearGrants(): void {
+    this.grants.clear();
+    this.latestGrant.clear();
+    this.denials.clear();
+    this.ensureShelf();
+  }
+
+  private ensureShelf(): void {
+    if (!this.showDownloads && this.shelf === 3) this.shelf = 0;
+  }
+
+  private revoke(item: string, library: string, request: number): void {
+    this.grants.delete(item);
+    if (library) {
+      this.denials.set(library, Math.max(this.denials.get(library) ?? 0, request));
+      this.grants.forEach((v: DownloadGrant, key: string) => {
+        if (v.library === library) this.grants.delete(key);
+      });
+    }
+    this.ensureShelf();
+  }
+
+  // A late detail request must not restore controls for a different account,
+  // a previous foreground period, or a library with a newer denial.
+  async detail(item: string, signal?: Cancellation): Promise<Book> {
+    const client = this.client;
+    if (!client) throw new Error('请先登录');
+    const serial = ++this.grantSerial;
+    const epoch = this.foregroundId;
+    this.latestGrant.set(item, serial);
+    const current = (): boolean => this.client === client && this.visible && epoch === this.foregroundId &&
+      !signal?.stopped && this.latestGrant.get(item) === serial;
+    try {
+      const book = await client.get<Book>('items/' + safeId(item), signal);
+      if (book.item_id !== item || !book.title) throw new Error('书目信息不匹配');
+      if (current()) this.grant(book, serial);
+      return book;
+    } catch (e) {
+      if (current() && e instanceof ApiError && [401, 403, 404, 410].includes(e.status)) {
+        this.revoke(item, this.grants.get(item)?.library ?? '', serial);
       }
+      throw e as Error;
+    } finally {
+      if (this.latestGrant.get(item) === serial) this.latestGrant.delete(item);
+    }
+  }
+
+  grant(book: Book, request: number = ++this.grantSerial): void {
+    if (!this.profile || !this.visible || !this.connected) return;
+    const library = book.library_id ?? '';
+    if (request < (this.denials.get(library) ?? 0)) return;
+    if (canDownload(this.profile.site, book)) {
+      this.grants.set(book.item_id, { library: library, version: book.media_version_id! });
+    } else {
+      this.revoke(book.item_id, book.permissions?.download === false && book.availability === 'available' ? library : '', request);
     }
   }
 
   allowed(book: Book): boolean {
     return !!this.profile && this.connected && canDownload(this.profile.site, book) &&
-      this.grants.get(book.item_id) === (book.library_id ?? '') + '/' + book.media_version_id;
+      permitted(this.grants, book);
   }
 
   local(item: string): Download | undefined {

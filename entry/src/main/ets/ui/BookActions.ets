@@ -70,10 +70,10 @@ struct BookMenu {
   aboutToAppear(): void {
     this.finished = this.original.card?.completed === true;
     const client = r.client;
-    if (!client) return;
+    if (!client || !r.connected) return;
     const path = 'items/' + safeId(this.original.item_id);
     if (!this.original.permissions) {
-      client.get<Book>(path).then((value: Book) => {
+      r.detail(this.original.item_id).then((value: Book) => {
         if (client === r.client && value.item_id === this.original.item_id) this.detail = value;
       }).catch(() => {});
     }
@@ -130,6 +130,10 @@ struct BookMenu {
         navRow({ icon: this.liked ? $r('app.media.ic_favorite_filled') : $r('app.media.ic_favorite'),
           name: this.liked ? '取消收藏专辑' : '收藏专辑', tap: () => { r.panel = ''; r.favorite(this.book); } })
         navRow({ icon: $r('app.media.ic_playlist_add'), name: '加入书单', tap: () => r.bookPanel(this.book, 'listPicker') })
+        if (r.local(this.book.item_id) || r.allowed(this.book)) {
+          navRow({ icon: $r('app.media.ic_download'), name: r.local(this.book.item_id) ? '管理本机副本' : '下载整书',
+            tap: () => r.download(this.book) })
+        }
         navRow({ icon: $r('app.media.ic_history'), name: '收听明细', tap: () => r.go('activity', this.book.item_id, this.book.title) })
         navRow({ icon: $r('app.media.ic_share'), name: '分享书籍', tap: () => { r.panel = 'share'; } })
         navRow({ icon: $r('app.media.ic_check_circle'), name: this.finished ? '取消听完标记' : '标记为听完',

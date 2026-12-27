@@ -30,7 +30,7 @@ export class Artworks {
     this.client = client;
   }
 
-  async load(path: string, large: boolean): Promise<Artwork | undefined> {
+  async load(path: string, large: boolean, offline: boolean = false): Promise<Artwork | undefined> {
     if (!path || this.closed) return undefined;
     const key = path + (large ? '/480' : '/240');
     const hit = this.cache.get(key);
@@ -39,6 +39,7 @@ export class Artworks {
       this.cache.set(key, hit);
       return hit;
     }
+    if (offline) return this.cache.get(path + (large ? '/240' : '/480'));
     const pending = this.jobs.get(key);
     if (pending) return pending;
     const job = this.read(path, key, large);

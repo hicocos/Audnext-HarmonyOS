@@ -124,6 +124,16 @@ export function canDownload(site: Site, book: Book): boolean {
     book.permissions?.download === true && book.card?.has_audio !== false;
 }
 
+export interface DownloadGrant {
+  library: string;
+  version: string;
+}
+
+export function permitted(grants: Map<string, DownloadGrant>, book: Book): boolean {
+  const grant = grants.get(book.item_id);
+  return !!grant && grant.version === book.media_version_id && grant.library === (book.library_id ?? '');
+}
+
 export function collectionPath(id?: string): string {
   return 'me/collections?named_only=true&include_tracks=true' +
     (id ? '&collection_id=' + safeId(id) + '&preview=true' : '&summary=true');

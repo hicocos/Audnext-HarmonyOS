@@ -89,7 +89,7 @@ export struct DetailPage {
       let offline = false;
       try {
         if (!r.connected && r.local(this.item)) throw new NetworkError();
-        result = await api.get<Book>(path);
+        result = await r.detail(this.item);
       } catch (e) {
         if (r.client !== api || this.dead || id !== this.serial) return;
         if (!(e instanceof NetworkError || e instanceof ApiError && e.status >= 500)) throw e as Error;
@@ -102,7 +102,6 @@ export struct DetailPage {
       if (result.item_id !== this.item || !result.title) throw new Error('书目信息不匹配');
       this.ink = coverTint(result.title);
       this.time = result.timeline ? new BookClock(result.timeline) : undefined;
-      if (!offline) r.grant(result);
       this.at = 0;
       const local = r.journal?.recent(this.item);
       if (local?.position.media_version_id === result.media_version_id && local) this.at = local.position.book_ms;
@@ -119,7 +118,6 @@ export struct DetailPage {
       }).catch(() => {});
     } catch (e) {
       if (this.dead || r.client !== api || id !== this.serial) return;
-      r.grants.delete(this.item);
       if (e instanceof ApiError && [401, 403, 404, 410].includes(e.status)) {
         this.book = undefined;
         this.time = undefined;
