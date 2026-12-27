@@ -89,7 +89,7 @@ export class HarmonyTransport implements Transport {
     const session = rcp.createSession();
     const request = new rcp.Request(spec.url, spec.method, spec.headers, spec.body);
     request.configuration = {
-      transfer: { autoRedirect: false, timeout: { connectMs: 10000, transferMs: 45000, inactivityMs: 20000 } },
+      transfer: { autoRedirect: false, timeout: { connectMs: 10000, transferMs: spec.progress ? 180000 : 45000, inactivityMs: 20000 } },
       security: { remoteValidation: 'system' }
     };
     const chunks: ArrayBuffer[] = [];
@@ -101,6 +101,7 @@ export class HarmonyTransport implements Transport {
         return;
       }
       chunks.push(part);
+      spec.progress?.(size);
     };
     try {
       spec.signal?.check();

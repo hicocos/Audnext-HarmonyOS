@@ -208,3 +208,34 @@ test('release reminders honor six hours, snooze per version for a day and tolera
   assert.ok(!canRemind(s, '0.0.1', now + 24*hour))
   assert.ok(!canRemind(s, '0.8.4/other', now))
 })
+
+test('public update metadata pins the HAP name, bytes, digest and one anonymous GitHub redirect', async () => {
+  const { latestRelease, fetchUpdate, PROJECT } = require('../.cache/tests/Release')
+  const { verifyUpdate } = require('../.cache/tests/Hap')
+  const { Cancellation } = require('../.cache/tests/Cancel')
+  const digest = 'sha256:' + '1'.repeat(64)
+  const name = 'Audnext-HarmonyOS-0.1.0-unsigned.hap'
+  const file = {name,size:3,digest,browser_download_url:'https://example.invalid/other'}
+  let target = 'https://release-assets.githubusercontent.com/production/a?file=abc'
+  const {net,requests} = fixture(req => {
+    if (req.url.startsWith('https://api.github.com/')) {
+      return response({tag_name:'0.1.0', draft:false, prerelease:false, assets:[file], body:'- 改进收听体验'})
+    }
+    assert.deepEqual(Object.keys(req.headers).sort(),['Accept','User-Agent'])
+    if (req.url===PROJECT+'/releases/download/0.1.0/'+name) return response({},302,[],{location:target})
+    assert.equal(req.url,target)
+    return response(new Uint8Array([1,2,3]))
+  })
+  const release = await latestRelease(net)
+  assert.equal(release.notes,'• 改进收听体验')
+  assert.deepEqual(release.asset,{name,size:3,digest})
+  const bytes = await fetchUpdate(net,release,new Cancellation(),()=>{})
+  assert.equal(bytes.byteLength,3)
+  assert.throws(()=>verifyUpdate(release,bytes,'2'.repeat(64),net.decode),/SHA-256/)
+  assert.throws(()=>verifyUpdate(release,bytes,'1'.repeat(64),net.decode),/格式/)
+  target = 'https://release-assets.githubusercontent.com.example.invalid/a'
+  await assert.rejects(fetchUpdate(net,release,new Cancellation(),()=>{}),/来源/)
+  assert.equal(requests.length,4)
+  file.digest = ''
+  assert.equal((await latestRelease(net)).asset,undefined)
+})

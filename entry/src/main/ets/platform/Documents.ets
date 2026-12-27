@@ -6,14 +6,18 @@ import { utf8 } from './Network';
 
 export async function exportText(context: common.UIAbilityContext, filename: string, value: string,
   active: () => boolean): Promise<boolean> {
+  return exportFile(context, filename, utf8(value).buffer as ArrayBuffer, active);
+}
+
+export async function exportFile(context: common.UIAbilityContext, filename: string, data: ArrayBuffer,
+  active: () => boolean): Promise<boolean> {
   const locations = await new picker.DocumentViewPicker(context).save({ newFileNames: [filename] });
   if (!locations.length || !active()) return false;
   const file = await fs.open(locations[0], fs.OpenMode.WRITE_ONLY | fs.OpenMode.TRUNC);
   try {
-    const data = utf8(value);
     let at = 0;
     while (at < data.byteLength) {
-      const length = await fs.write(file.fd, data.buffer.slice(at));
+      const length = await fs.write(file.fd, data.slice(at, at + 262144));
       if (!length) throw new Error('写入未完成，请检查存储空间');
       at += length;
     }

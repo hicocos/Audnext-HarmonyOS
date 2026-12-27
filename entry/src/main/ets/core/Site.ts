@@ -74,6 +74,7 @@ export function mediaPath(path: string, version?: string, kind?: string): string
 }
 
 export interface RequestSpec {
+  progress?: (received: number) => void;
   signal?: Cancellation;
   url: string;
   method: string;

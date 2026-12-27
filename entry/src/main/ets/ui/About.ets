@@ -4,9 +4,9 @@ import { caption, Glass, glyph, pill } from './Theme';
 import { header, link, reach, switchRow } from './Common';
 import { ReaderSheet } from './Drawer';
 
-function visit(url: string): void {
-  r.context?.openLink(url).catch(() => r.message('无法打开链接，请检查浏览器'));
-}
+import { changeLog, UpdateSheet, visit } from './Version';
+import { HelpSheet } from './Help';
+import { humanBytes } from '../core/Downloads';
 
 @Builder
 function topic(title: string, content: string) {
@@ -49,12 +49,27 @@ export struct AboutPage {
             Row({ space: 9 }) {
               pill({ text: r.checking ? '检查中' : '检查更新', icon: $r('app.media.ic_update'), p: r.p, tap: () => r.check() })
               if (r.release) {
-                link({ label: r.updateStatus, tap: () => visit(PROJECT + '/releases/latest') })
+                link({ label: r.updateStatus, tap: () => { r.panel = 'newRelease'; } })
               } else if (r.updateStatus && !r.checking) {
                 caption({ text: r.updateStatus, color: r.p.muted, size: 13 })
               }
             }.margin({ top: 16 })
           }.width('100%')
+          if (r.release && r.releaseInfo) {
+            Column({ space: 8 }) {
+              Row({ space: 10 }) {
+                Text('新版本 ' + r.release).fontColor(r.p.ink).fontSize(17).fontWeight(700).layoutWeight(1)
+                if (r.releaseInfo.asset) {
+                  caption({ text: humanBytes(r.releaseInfo.asset.size), color: r.p.muted })
+                }
+              }.width('100%')
+              if (r.releaseInfo.notes) {
+                Text(r.releaseInfo.notes).fontColor(r.p.muted).fontSize(14).lineHeight(21).maxLines(4)
+                  .textOverflow({ overflow: TextOverflow.Ellipsis })
+              }
+              link({ label: r.releaseInfo.asset ? '查看并下载更新' : '查看发行说明', tap: () => { r.panel = 'newRelease'; } })
+            }.alignItems(HorizontalAlign.Start).padding(17).width('100%').attributeModifier(new Glass(r.p, 22, r.p.selected))
+          }
           Column() {
             this.row($r('app.media.ic_waving_hand'), '使用帮助', () => { r.panel = 'help'; })
             this.rule()
@@ -89,32 +104,11 @@ export struct AboutPage {
 @Builder
 export function aboutDialog() {
   if (r.panel === 'newRelease' && r.release) {
-    ReaderSheet({ title: '发现新版本 ' + r.release, dismiss: () => r.later() }) {
-      Text('当前版本 ' + VERSION + '。可在 GitHub 查看更新内容、发行文件和安装说明。')
-        .width('100%').lineHeight(23).fontSize(15).fontColor(r.p.muted)
-      Row({ space: 12 }) {
-        Button('稍后').layoutWeight(1).height(46).backgroundColor(r.p.light).fontColor(r.p.ink)
-          .onClick(() => r.later())
-        Button('查看更新').layoutWeight(1).height(46).backgroundColor(r.p.primary).fontColor(r.p.onPrimary)
-          .onClick(() => {
-            r.later();
-            visit(PROJECT + '/releases/latest');
-          })
-      }.width('100%').margin({ top: 20 })
-    }
+    UpdateSheet()
   } else if (r.panel === 'help') {
-    ReaderSheet({ title: '使用帮助' }) {
-      topic('连接站点', '输入管理员提供的 HTTPS 站点地址，或扫描只含站点地址的二维码。通过站点检查后，使用已有账号登录。')
-      topic('继续收听', '轻点底部中间的封面可续播。长按或上滑只打开播放器。点章节名称打开目录，拖动进度条可定位到本章中的任意位置。')
-      topic('快速操作', '双击封面左侧快退，右侧快进，中间暂停或继续。长按封面可以在当前位置写笔记。')
-      topic('切换设备', '暂停后到「我的 → 进度同步」查看回执。记录未确认时，请保留本机数据。若两台设备同时推进，可在这里选择续听位置。')
-      topic('无法播放', '先在「我的 → 连接检查」检查账号和站点权限。遇到不兼容的音频，可在播放器的「更多操作」中切换播放来源。')
-    }
+    HelpSheet()
   } else if (r.panel === 'changelog') {
-    ReaderSheet({ title: '更新日志' }) {
-      topic('0.0.1 · 首个公开版本', '支持连接 Audnext 站点、找书、管理书架与书单。原生播放器支持跨集续听、倍速、定时、片段复听、字幕跟读和跨设备同步。')
-      link({ label: '查看发布记录', tap: () => visit(PROJECT + '/releases') })
-    }
+    changeLog()
   } else if (r.panel === 'licenses') {
     ReaderSheet({ title: '开源许可' }) {
       topic('Audnext HarmonyOS', '本客户端采用 GNU Affero General Public License v3.0。界面使用 Audnext 安卓客户端的品牌和美术资源。')
@@ -129,8 +123,9 @@ export function aboutDialog() {
   } else if (r.panel === 'privacy') {
     ReaderSheet({ title: '隐私说明' }) {
       topic('站点与账号', '账号、书架、播放位置、实际听时、书签和主动发送的反馈由你连接的站点处理。密码仅用于所选站点的账号操作，登录凭据保存在系统安全存储中。')
+      topic('局域网 HTTP', '手动确认后才允许通过指定网络连接私有 IP。密码、登录凭据和书籍内容都可能被同网人员看到。可在「服务器与账号」暂停连接。')
       topic('保存在设备上', '本机按站点、账号和设备区分收听记录。退出后会移除登录凭据，尚未确认的进度仍保留在本机。删除应用数据也会删除这些记录。')
-      topic('其他服务', '站点要求人机验证时会加载极验。手动或开启启动检查时，应用向 GitHub 请求公开版本信息，不携带站点凭据。')
+      topic('其他服务', '站点要求人机验证时会加载极验。手动或开启启动检查时，应用向 GitHub 请求公开版本信息。下载更新时会访问 GitHub 文件服务，不携带站点凭据。')
       link({ label: '详细说明', tap: () => visit(PROJECT + '/blob/main/PRIVACY.md') })
     }
   }

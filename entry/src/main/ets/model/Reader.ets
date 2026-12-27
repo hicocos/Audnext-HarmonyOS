@@ -11,7 +11,7 @@ import { FavoriteState, TrackFavorites } from '../core/TrackFavorites';
 import { canDownload, DownloadGrant, permitted } from '../core/Library';
 import { Cancellation } from '../core/Cancel';
 import { AudioFiles, networkType, unmetered } from '../platform/Storage';
-import { cachedRelease, canRemind, checkDue, checkRelease, snooze, UpdateSchedule } from '../core/Release';
+import { cachedRelease, canRemind, checkDue, latestRelease, ReleaseInfo, snooze, UpdateSchedule } from '../core/Release';
 import { common, ConfigurationConstant } from '@kit.AbilityKit';
 import { deviceInfo, settings } from '@kit.BasicServicesKit';
 import { display, window } from '@kit.ArkUI';
@@ -114,6 +114,8 @@ export class Reader {
   private notificationDialog = false;
   @Trace updateStatus: string = '';
   @Trace release: string = '';
+  @Trace releaseInfo?: ReleaseInfo;
+  private updatesLoaded: boolean = false;
   private updates: UpdateSchedule = {};
   @Trace editingBook?: Book;
   @Trace selectedTrack: string = '';
@@ -170,6 +172,7 @@ export class Reader {
         return;
       }
       this.db = db;
+      this.updatesLoaded = false;
       migratePreferences(db);
       this.readNotifications();
       this.readPrefs();
@@ -248,6 +251,7 @@ export class Reader {
     if (automatic) {
       if (!checkDue(this.updates, Date.now())) {
         this.release = cachedRelease(this.updates, Date.now());
+        this.releaseInfo = this.updates.info?.tag === this.release ? this.updates.info : undefined;
         if (this.release) this.updateStatus = '可更新至 ' + this.release;
         this.remind();
         return;
@@ -258,9 +262,12 @@ export class Reader {
     }
     this.checking = true;
     try {
-      const version = await checkRelease(this.network);
+      const info = await latestRelease(this.network);
+      const version = info?.tag ?? '';
       if (this.lifecycle !== lifecycle || (automatic && !this.prefs.updates)) return;
       this.release = version;
+      this.releaseInfo = info;
+      this.updates.info = info;
       this.updates.available = version;
       this.updates.checkedAt = Date.now();
       this.saveUpdates();
@@ -269,6 +276,7 @@ export class Reader {
     } catch {
       if (this.lifecycle !== lifecycle || (automatic && !this.prefs.updates)) return;
       this.release = '';
+      this.releaseInfo = undefined;
       this.updateStatus = '检查失败，请稍后重试';
     } finally {
       if (this.lifecycle === lifecycle) this.checking = false;
@@ -333,9 +341,13 @@ export class Reader {
   private readPrefs(): void {
     this.readMotion();
     this.prefs = readPreferences(this.db, this.client?.owner);
-    this.updates = this.db?.read<UpdateSchedule>(DEVICE, 'settings', 'updates') ?? {};
-    this.release = cachedRelease(this.updates, Date.now());
-    this.updateStatus = this.release ? '可更新至 ' + this.release : '';
+    if (!this.updatesLoaded && this.db) {
+      this.updatesLoaded = true;
+      this.updates = this.db.read<UpdateSchedule>(DEVICE, 'settings', 'updates') ?? {};
+      this.release = cachedRelease(this.updates, Date.now());
+      this.releaseInfo = this.updates.info?.tag === this.release ? this.updates.info : undefined;
+      this.updateStatus = this.release ? '可更新至 ' + this.release : '';
+    }
     if (!rateAllowed(this.prefs.speed)) this.prefs.speed = 1;
     this.scale();
     this.appearance();
