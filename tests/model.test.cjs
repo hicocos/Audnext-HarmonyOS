@@ -188,3 +188,73 @@ test('previously opened collections work offline, stay read-only and disappear a
   await books.shelf(2)
   assert.equal(books.collections.length, 0)
 })
+
+test('ability destruction drops account UI in memory but keeps the saved active device for a new launch', async () => {
+  const r = reader()
+  const db = r.db = new MemoryStore()
+  db.write('@device', 'settings', 'active', r.client.owner)
+  const owner = r.client.owner
+  const before = []
+  r.player = { stop: async () => { before.push('player') } }
+  r.controls = { close: async () => { before.push('controls') } }
+  r.sync = { flush: async () => {}, stop: () => { before.push('sync') } }
+  r.audio.book = book
+  r.grant(book)
+  r.copies = [{item:book}]
+  r.editingBook = book
+  r.sleepRecord = {item: book.item_id, from: 400}
+  r.incoming = { origin, item: book.item_id }
+  r.go('detail', book.item_id)
+  await r.shutdown()
+  assert.deepEqual(before, ['player', 'controls', 'sync'])
+  assert.equal(db.read('@device', 'settings', 'active'), owner)
+  assert.equal(r.client, undefined)
+  assert.equal(r.profile, undefined)
+  assert.equal(r.audio.book, undefined)
+  assert.equal(r.copies.length, 0)
+  assert.equal(r.grants.size, 0)
+  assert.equal(r.editingBook, undefined)
+  assert.equal(r.sleepRecord, undefined)
+  assert.equal(r.incoming, undefined)
+  assert.deepEqual(r.routes, [])
+})
+
+test('a stalled sign-in is single-flight and cannot attach to the next ability', async () => {
+  const r = new Reader()
+  r.db = new MemoryStore()
+  const login = deferred()
+  const closed = []
+  let attempts = 0
+  r.publicSite = () => ({ login() { attempts++; return login.promise } })
+  const signingIn = r.login(profile.site, origin, 'reader', 'test-only')
+  await assert.rejects(r.login(profile.site, origin, 'reader', 'test-only'), /切换账号/)
+  await r.shutdown()
+  login.resolve({profile: async () => profile, disconnect: async logout => { closed.push(logout) }})
+  await assert.rejects(signingIn, /重新登录/)
+  assert.equal(attempts, 1)
+  assert.deepEqual(closed, [true])
+  assert.equal(r.client, undefined)
+  assert.ok(!r.busy && !r.closing)
+})
+
+test('a slow deactivation is shared, and logout clears only the active selection', async () => {
+  const r = reader(() => response({}))
+  const db = r.db = new MemoryStore()
+  const owner = r.client.owner
+  db.write('@device', 'settings', 'active', owner)
+  db.write(owner, 'notes', 'one', {comment:'kept'})
+  const stopping = deferred()
+  let stops = 0, closes = 0
+  r.player = {stop: () => { stops++; return stopping.promise }}
+  r.controls = {close: async () => { closes++ }}
+  const first = r.leave(true)
+  const second = r.leave(true)
+  assert.equal(first, second)
+  assert.ok(r.closing)
+  stopping.resolve()
+  await Promise.all([first, second])
+  assert.ok(!r.closing)
+  assert.deepEqual([stops, closes], [1, 1])
+  assert.equal(db.read('@device','settings','active'), undefined)
+  assert.deepEqual(db.read(owner, 'notes', 'one'), {comment:'kept'})
+})

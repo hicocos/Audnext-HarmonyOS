@@ -6,6 +6,7 @@ export interface Store {
   write<T>(owner: string, box: string, key: string, value: T, priority?: number, group?: string): void;
   remove(owner: string, box: string, key: string): void;
   transaction(action: () => void): void;
+  close?(): Promise<void>;
 }
 
 export interface Services {

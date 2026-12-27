@@ -28,6 +28,10 @@ export class Database implements Store {
     this.db = db;
   }
 
+  close(): Promise<void> {
+    return this.db.close();
+  }
+
   static async open(context: common.UIAbilityContext): Promise<Database> {
     const store = await relationalStore.getRdbStore(context, {
       name: 'reader.db', securityLevel: relationalStore.SecurityLevel.S3, encrypt: true

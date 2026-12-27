@@ -120,28 +120,43 @@ export class Reader {
   private foreground: boolean = true;
   private lastAttempt = 0;
   private lastNetworkCheck = 0;
+  private lifecycle = 0;
+  private detaching?: Promise<void>;
+  private destroying?: Promise<void>;
 
   async boot(context: common.UIAbilityContext, win: window.Window): Promise<void> {
+    const id = ++this.lifecycle;
+    if (this.destroying) await this.destroying;
+    if (id !== this.lifecycle) return;
+    this.foreground = true;
     this.context = context;
     this.readSystemColor();
     this.mainWindow = win;
     this.systemDark = context.config.colorMode === ConfigurationConstant.ColorMode.COLOR_MODE_DARK;
     await win.setWindowLayoutFullScreen(true).catch(() => {});
+    if (id !== this.lifecycle) return;
     this.insets();
     win.on('avoidAreaChange', () => this.insets());
     win.on('windowSizeChange', () => this.insets());
     try {
-      this.db = await Database.open(context);
+      const db = await Database.open(context);
+      if (id !== this.lifecycle) {
+        await db.close();
+        return;
+      }
+      this.db = db;
       this.readPrefs();
       this.readProfiles();
       const active = this.db.read<string>(DEVICE, 'settings', 'active');
       const profile = this.profiles.find((v: Profile) => ownerKey(v) === active);
       if (profile) {
         const api = await this.publicSite(profile.origin).restore(profile);
+        if (id !== this.lifecycle) return;
         if (api) this.attach(api, profile);
         else this.preselect(profile);
       }
     } catch (e) {
+      if (id !== this.lifecycle) return;
       this.loginError = this.db ? explain(e as Error) : '无法打开本机数据库，请检查存储空间并重新启动';
     }
     this.appearance();
@@ -355,14 +370,20 @@ export class Reader {
     if (!this.db) throw new Error('本机存储尚未就绪');
     if (this.busy || this.closing || this.client) throw new Error('正在切换账号，请稍后重试');
     const saved = this.db.read<string>(DEVICE, 'devices', this.deviceKey(origin, name));
-    const api = await this.publicSite(origin).login(name, password, replace ? undefined : saved, code, proof);
+    const lifecycle = this.lifecycle;
+    this.busy = true;
+    let api: Client | undefined;
     try {
+      api = await this.publicSite(origin).login(name, password, replace ? undefined : saved, code, proof);
+      if (lifecycle !== this.lifecycle) throw new Error('请重新登录');
       const profile = await api.profile(site);
-      if (this.busy || this.closing || this.client) throw new Error('账号已切换，请重新登录');
+      if (lifecycle !== this.lifecycle || this.closing || this.client) throw new Error('账号已切换，请重新登录');
       this.attach(api, profile);
     } catch (e) {
-      await api.disconnect(true).catch(() => {});
+      await api?.disconnect(true).catch(() => {});
       throw e as Error;
+    } finally {
+      this.busy = false;
     }
   }
 
@@ -475,8 +496,9 @@ export class Reader {
     });
     this.run(() => books.start());
     this.refreshIdentity().catch(() => {});
-    if (this.incoming?.origin === profile.origin) this.receive(this.incoming);
-    else this.incoming = undefined;
+    const shared = this.incoming;
+    this.incoming = undefined;
+    if (shared?.origin === profile.origin) this.go('detail', shared.item, '', shared);
   }
 
   preselect(profile: Profile): void {
@@ -487,11 +509,14 @@ export class Reader {
 
   async switchTo(profile: Profile): Promise<void> {
     if (this.busy || this.closing || this.client?.owner === ownerKey(profile)) return;
+    const lifecycle = this.lifecycle;
     this.busy = true;
     try {
       const site = this.publicSite(profile.origin);
       const api = await site.restore(profile);
+      if (this.closing || lifecycle !== this.lifecycle) return;
       if (this.client) await this.leave(false);
+      if (this.closing || lifecycle !== this.lifecycle) return;
       if (api) this.attach(api, profile);
       else this.preselect(profile);
     } finally {
@@ -566,22 +591,31 @@ export class Reader {
     this.bars();
   }
 
-  async leave(logout: boolean): Promise<void> {
-    if (this.closing) return;
+  leave(logout: boolean, keepActive: boolean = false): Promise<void> {
+    if (this.detaching) return this.detaching;
     this.closing = true;
     this.identityRead++;
+    this.detaching = this.releaseAccount(logout, keepActive).finally(() => {
+      this.closing = false;
+      this.detaching = undefined;
+    });
+    return this.detaching;
+  }
+
+  private async releaseAccount(logout: boolean, keepActive: boolean): Promise<void> {
+    const client = this.client;
+    if (client) client.onExpired = undefined;
     try {
-      const client = this.client;
-      if (client) client.onExpired = undefined;
-      const paused = this.downloads?.stop();
-      await this.player?.stop();
-      await this.controls?.close();
+      const paused = this.downloads?.stop().catch(() => {});
+      await this.player?.stop().catch(() => {});
+      await this.controls?.close().catch(() => {});
       await paused;
+      if (logout || keepActive) await this.sync?.flush().catch(() => {});
+    } finally {
       this.downloads = undefined;
       this.copies = [];
       this.clearGrants();
       this.checkingFile = false;
-      if (logout) await this.sync?.flush().catch(() => {});
       this.sync?.stop();
       this.player = undefined;
       this.output = undefined;
@@ -597,21 +631,25 @@ export class Reader {
       this.audio = emptyPlayer();
       this.individualSpeed = undefined;
       this.sleepRecord = undefined;
+      this.incoming = undefined;
+      this.waiting = '';
       this.rememberSleep = true;
       this.loginOrigin = '';
       this.loginName = '';
       this.loginError = '';
       this.pending = 0;
       this.syncBusy = false;
-      this.db?.remove(DEVICE, 'settings', 'active');
       this.resetNavigation();
+      if (!keepActive) {
+        try { this.db?.remove(DEVICE, 'settings', 'active'); } catch {
+          this.loginError = '未能清除上次登录记录，请检查本机存储空间';
+        }
+      }
       try {
         await client?.disconnect(logout);
       } catch (e) {
         this.loginError = explain(e as Error);
       }
-    } finally {
-      this.closing = false;
     }
   }
 
@@ -683,22 +721,23 @@ export class Reader {
     }
   }
 
-  async shutdown(): Promise<void> {
+  shutdown(): Promise<void> {
+    if (this.destroying) return this.destroying;
+    this.lifecycle++;
     clearInterval(this.timer);
     clearTimeout(this.notice);
-    this.closing = true;
-    const paused = this.downloads?.stop();
-    await this.player?.stop();
-    await paused;
-    await this.controls?.close();
-    await this.sync?.flush().catch(() => {});
-    this.sync?.stop();
-    this.books?.notes.stop();
-    this.loop.destroy();
-    this.art?.close();
-    await this.client?.disconnect(false);
+    this.foreground = false;
     this.mainWindow = undefined;
-    this.closing = false;
+    this.destroying = this.leave(false, true).finally(async () => {
+      this.loop.destroy();
+      this.profiles = [];
+      this.context = undefined;
+      this.loginBack = undefined;
+      await this.db?.close?.().catch(() => {});
+      this.db = undefined;
+      this.destroying = undefined;
+    });
+    return this.destroying;
   }
 
   private pulse(): void {
