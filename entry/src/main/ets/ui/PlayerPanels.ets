@@ -2,12 +2,11 @@ import { SleepHistory, sleepSetting } from './Sleep';
 import { Practice } from './Practice';
 import { Book, Bookmark } from '../core/Models';
 import { NowPlaying } from '../core/Player';
-import { SkipSettings, validSkip } from '../core/Playback';
-import { ApiError, explain, safeId } from '../core/Site';
+import { SkipSettings } from '../core/SkipStore';
+import { explain } from '../core/Site';
 import { clock } from '../core/Timeline';
 import { r } from '../model/Reader';
 import { SpeedOptions, SoundPanel } from './Sound';
-import { randomId } from '../platform/Network';
 import { action, caption, pill } from './Theme';
 import { failure, hint, link, loading, navRow, section, Segments, switchRow } from './Common';
 import { option, ReaderSheet } from './Drawer';
@@ -17,6 +16,7 @@ import { QueueDirectory } from './Queue';
 interface SkipRowArgs {
   name: string;
   value: number;
+  sample: number;
   change: (value: number) => void;
 }
 
@@ -82,6 +82,10 @@ export struct PlayerPanel {
   @Local intro: number = 0;
   @Local outro: number = 0;
   @Local revision: number = 0;
+  @Local elapsed: number = 0;
+  @Local duration: number = 0;
+  private edited = false;
+  private skipBook = '';
   @Local saving: boolean = false;
   private request = 0;
 
@@ -107,7 +111,17 @@ export struct PlayerPanel {
       !r.profile?.site.maintenance && !r.local(book.item_id)) {
       r.detail(book.item_id).catch(() => {});
     }
-    if (this.panel === 'skip') this.readSkip();
+    if (this.panel === 'skip' && book) {
+      const key = book.item_id + '/' + book.media_version_id;
+      if (key !== this.skipBook) {
+        this.skipBook = key;
+        const chapter = this.state.chapter;
+        this.elapsed = chapter ? Math.max(0, this.state.position - chapter.start_ms) : 0;
+        this.duration = chapter ? chapter.end_ms - chapter.start_ms : 0;
+        this.edited = false;
+      }
+      if (!this.edited) this.readSkip();
+    } else this.skipBook = '';
     if (this.panel === 'bookmarks' || this.panel === 'chapters' && !this.state.queueSize) this.readMarks();
   }
 
@@ -127,46 +141,52 @@ export struct PlayerPanel {
     }
   }
 
+  private showSkip(settings?: SkipSettings): void {
+    this.intro = settings?.intro_seconds ?? 0;
+    this.outro = settings?.outro_seconds ?? 0;
+    this.revision = settings?.revision ?? 0;
+  }
+
   private async readSkip(): Promise<void> {
-    const book = this.state.book;
-    if (!book) return;
+    const item = this.state.book?.item_id;
+    const skips = r.skips;
+    if (!item || !skips) return;
     const id = ++this.request;
+    this.showSkip(skips.value(item));
     this.issue = '';
-    this.fetching = true;
+    if (!r.connected || skips.pending(item)) {
+      this.issue = '联网后同步本机修改。';
+      return;
+    }
     try {
-      const settings = await r.client!.get<SkipSettings>('items/' + safeId(book.item_id) + '/skip-settings');
-      if (id !== this.request) return;
-      if (!validSkip(settings, book.item_id)) throw new Error('站点返回的专辑设置不匹配');
-      this.intro = settings.intro_seconds;
-      this.outro = settings.outro_seconds;
-      this.revision = settings.revision;
-    } catch (e) {
-      if (id === this.request) this.issue = explain(e as Error);
-    } finally {
-      if (id === this.request) this.fetching = false;
+      const value = await skips.refresh(item);
+      if (id === this.request && !this.edited && r.skips === skips) this.showSkip(value);
+    } catch {
+      if (id === this.request) this.issue = '暂时无法读取站点设置，正在使用本机设置。';
     }
   }
 
   private async saveSkip(): Promise<void> {
-    const client = r.client;
-    if (!this.state.book || !client || this.saving || this.fetching) return;
-    const id = this.request;
+    const skips = r.skips;
+    if (!this.state.book || !skips || this.saving) return;
+    const id = ++this.request;
     const item = this.state.book.item_id;
     this.saving = true;
     try {
-      const change: SkipEdit = { intro_seconds: this.intro, outro_seconds: this.outro, expected_revision: this.revision };
-      const settings = await client.json<SkipSettings>('PUT',
-        'items/' + safeId(item) + '/skip-settings', JSON.stringify(change), randomId());
-      if (client !== r.client) return;
-      if (!validSkip(settings, item)) throw new Error('站点返回的专辑设置不匹配');
-      r.player?.updateSkip(settings);
-      if (id !== this.request || r.panel !== 'skip') return;
-      r.message('已保存本专辑设置');
+      const result = await skips.save({ item_id: item, revision: this.revision,
+        intro_seconds: this.intro, outro_seconds: this.outro });
+      if (r.skips !== skips || id !== this.request || r.panel !== 'skip') return;
+      if (result === 'conflict') {
+        this.edited = false;
+        this.showSkip(skips.value(item));
+        this.issue = '其他设备已修改设置，已读取最新值，请重新确认。';
+        return;
+      }
+      r.message(result === 'saved' ? '本专辑的跳过设置已同步' :
+        result === 'local' ? '已保存到本机，本站暂不支持同步' : '已保存到本机，联网后同步');
       r.panel = '';
     } catch (e) {
-      if (id !== this.request || client !== r.client) return;
-      if (e instanceof ApiError && e.status === 409) this.readSkip();
-      r.message(explain(e as Error));
+      if (id === this.request && r.skips === skips) r.message(explain(e as Error));
     } finally {
       this.saving = false;
     }
@@ -263,29 +283,42 @@ export struct PlayerPanel {
   @Builder
   skipRow($$: SkipRowArgs) {
     Row() {
-      Text($$.name).fontColor(r.p.ink).fontSize(16).fontWeight(600).layoutWeight(1)
-      action({ icon: $r('app.media.ic_remove'), label: '减少一秒', color: r.p.primary, tap: () => $$.change(Math.max(0, $$.value - 1)) })
-      Text($$.value + ' 秒').fontColor(r.p.primary).fontWeight(600).fontSize(16)
-      action({ icon: $r('app.media.ic_add'), label: '增加一秒', color: r.p.primary, tap: () => $$.change(Math.min(180, $$.value + 1)) })
-    }.width('100%')
+      Text($$.name + '  ' + $$.value + ' 秒').fontColor(r.p.ink).fontSize(17).fontWeight(600).layoutWeight(1)
+      action({ icon: $r('app.media.ic_remove'), label: $$.name + '减一秒', color: $$.value ? r.p.primary : r.p.muted,
+        tap: () => $$.change(Math.max(0, $$.value - 1)) })
+      action({ icon: $r('app.media.ic_add'), label: $$.name + '加一秒', color: $$.value < 180 ? r.p.primary : r.p.muted,
+        tap: () => $$.change(Math.min(180, $$.value + 1)) })
+    }.width('100%').margin({ top: 10 })
     Slider({ value: $$.value, min: 0, max: 180, step: 1 }).selectedColor(r.p.primary).blockColor(r.p.primary)
       .onChange((v: number) => $$.change(Math.round(v))).accessibilityText($$.name)
+    if ($$.sample > 0 && $$.sample <= 180) {
+      link({ label: ($$.name === '片头' ? '用当前进度设片头' : '用剩余时间设片尾') + ' · ' + $$.sample + ' 秒',
+        tap: () => $$.change($$.sample) })
+    }
   }
 
   @Builder
   skip() {
-    if (this.fetching) { loading({}) }
-    else if (this.issue) { failure({ message: this.issue, retry: () => this.readSkip() }) }
-    else {
-      caption({ text: this.state.book?.title ?? '', color: r.p.muted })
-      this.skipRow({ name: '跳过片头', value: this.intro, change: (n: number) => { this.intro = n; } })
-      this.skipRow({ name: '跳过片尾', value: this.outro, change: (n: number) => { this.outro = n; } })
+    Column() {
+      caption({ text: '仅此专辑 · ' + (this.state.book?.title ?? ''), color: r.p.muted })
+      caption({ text: this.issue || '片头片尾设置随账号同步。', color: this.issue ? r.p.orange : r.p.muted })
+      if (this.duration > 0) {
+        Row().height(8)
+        caption({ text: '当前章  ' + clock(this.elapsed) + ' / ' + clock(this.duration), color: r.p.primary })
+      }
+      this.skipRow({ name: '片头', value: this.intro, sample: Math.floor(this.elapsed / 1000),
+        change: (n: number) => { this.edited = true; this.intro = n; } })
+      this.skipRow({ name: '片尾', value: this.outro, sample: Math.ceil((this.duration - this.elapsed) / 1000),
+        change: (n: number) => { this.edited = true; this.outro = n; } })
+      if (this.duration && (this.intro + this.outro) * 1000 >= this.duration) {
+        caption({ text: '当前章较短，将完整播放。', color: r.p.orange })
+      }
       Row({ space: 8 }) {
-        link({ label: '重置', tap: () => { this.intro = 0; this.outro = 0; } })
+        link({ label: '重置', tap: () => { this.edited = true; this.intro = 0; this.outro = 0; } })
         Blank()
-        pill({ text: '保存到本专辑', icon: $r('app.media.ic_check'), p: r.p, tap: () => this.saveSkip() })
+        pill({ text: this.saving ? '保存中…' : '保存到本专辑', icon: $r('app.media.ic_check'), p: r.p, tap: () => this.saveSkip() })
       }.width('100%').margin({ top: 14 })
-    }
+    }.width('100%').alignItems(HorizontalAlign.Start).enabled(!this.saving)
   }
 
   @Builder
@@ -377,10 +410,4 @@ export struct PlayerPanel {
       }
     }
   }
-}
-
-interface SkipEdit {
-  intro_seconds: number;
-  outro_seconds: number;
-  expected_revision: number;
 }

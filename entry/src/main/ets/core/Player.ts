@@ -1,10 +1,11 @@
+import { SkipSettings } from './SkipStore';
 import { Cancellation } from './Cancel';
 import { rateAllowed } from './AudioSettings';
 import { SleepRecord, sleepRecord } from './Practice';
 import { Downloads, OfflineCopy } from './Downloads';
 import { Book, Chapter, MediaResource, Playback, Progress, Session, Site } from './Models';
 import { ApiError, explain, NetworkError, safeId } from './Site';
-import { canPrefetch, Format, introTarget, MediaWindow, mediaWindow, PlaybackApi, SkipSettings, skipTarget, validSkip } from './Playback';
+import { canPrefetch, Format, introTarget, MediaWindow, mediaWindow, PlaybackApi, skipTarget } from './Playback';
 import { Services } from './Store';
 import { Recorder, SyncEngine } from './Sync';
 import { BookClock, clamp, clock, samePoint } from './Timeline';
@@ -82,6 +83,7 @@ export interface QueueItem {
   at?: number;
   track?: string;
   version?: string;
+  chapterStart?: boolean;
 }
 
 interface Active {
@@ -160,6 +162,7 @@ export class Player {
 
   constructor(api: PlaybackApi, sync: SyncEngine, output: AudioOutput, system: Services, site: Site) {
     this.api = api;
+    api.skips.onChange = value => this.updateSkip(value);
     this.sync = sync;
     this.output = output;
     this.system = system;
@@ -306,9 +309,10 @@ export class Player {
     });
   }
 
-  open(itemId: string, at?: number, start: boolean = true, source?: 'offline' | 'online', version?: string): Promise<void> {
+  open(itemId: string, at?: number, start: boolean = true, source?: 'offline' | 'online', version?: string,
+    chapterStart: boolean = false): Promise<void> {
     this.clearQueue();
-    return this.openEntry({ itemId, at, source, version }, start);
+    return this.openEntry({ itemId, at, source, version, chapterStart }, start);
   }
 
   private clearQueue(): void {
@@ -356,7 +360,7 @@ export class Player {
     const id = this.supersede();
     this.wants = start;
     this.focusResume = false;
-    this.desired = entry;
+    this.desired = entry.chapterStart ? { ...entry, chapterStart: false } : entry;
     this.now.loading = true;
     this.now.error = '';
     this.now.message = '正在恢复进度';
@@ -464,7 +468,7 @@ export class Player {
     this.now.book = book;
     this.now.mode = 'offline';
     this.now.localOnly = copy.localOnly;
-    active.skip = this.api.savedSkip(book.item_id);
+    active.skip = this.api.skips.value(book.item_id);
     if (archive.network() !== 'offline') this.fetchSkip(book.item_id, id);
     const at = this.startPoint(active, entry, entry.at ?? track?.offset_ms ?? copy.resume);
     this.position(at);
@@ -484,7 +488,9 @@ export class Player {
 
   private startPoint(active: Active, entry: QueueItem, position: number): number {
     const at = position >= active.clock.data.duration_ms ? 0 : Math.max(0, Math.floor(position));
-    if (entry.at !== undefined) return at;
+    if (entry.at !== undefined) {
+      return entry.chapterStart && active.skip ? introTarget(active.clock, at, active.skip) : at;
+    }
     const start = Math.max(0, at - (entry.track ? 0 : this.rewindSeconds * 1000));
     if (!active.skip) return start;
     if (entry.track && active.limit) {
@@ -496,15 +502,15 @@ export class Player {
 
   private async fetchSkip(item: string, id: number): Promise<void> {
     try {
-      const skip = await this.api.client.get<SkipSettings>('items/' + safeId(item) + '/skip-settings', this.signal);
-      if (id === this.generation && validSkip(skip, item)) this.updateSkip(skip);
+      const skip = await this.api.skips.refresh(item, this.signal);
+      if (id === this.generation && skip) this.updateSkip(skip);
     } catch {
       // Older sites don't have per-album skip settings.
     }
   }
 
   private async loadSkip(active: Active, request: Promise<void>): Promise<void> {
-    active.skip = this.api.savedSkip(active.book.item_id);
+    active.skip = this.api.skips.value(active.book.item_id);
     if (!active.skip) {
       // Optional settings must not hold playback behind a stalled endpoint.
       await this.signal.watch(Promise.race([request, this.system.wait(350)]));
@@ -512,9 +518,6 @@ export class Player {
   }
 
   updateSkip(settings: SkipSettings): void {
-    const previous = this.api.savedSkip(settings.item_id);
-    if (previous && previous.revision > settings.revision) return;
-    this.api.saveSkip(settings);
     if (this.active?.book.item_id === settings.item_id) this.active.skip = settings;
   }
 
@@ -887,7 +890,12 @@ export class Player {
       this.onMessage?.('已是最后一章');
       return Promise.resolve();
     }
-    return this.seek(at);
+    return this.seekChapter(at);
+  }
+
+  seekChapter(at: number): Promise<void> {
+    const skip = this.active?.skip ?? (this.now.book ? this.api.skips.value(this.now.book.item_id) : undefined);
+    return this.seek(this.clock && skip ? introTarget(this.clock, at, skip) : at);
   }
 
   seek(request: number): Promise<void> {

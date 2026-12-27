@@ -733,3 +733,15 @@ test('a reconnected session still stops at the chosen chapter and keeps the bedt
   assert.equal(saved[0].from, 68000)
   assert.equal(saved[0].until, 77000)
 })
+
+test('chapter taps and transport controls apply the intro, while a bookmark remains exact', async () => {
+  const {player}=skipping(setup())
+  await player.open('book', 0, true, undefined, 'v1', true)
+  assert.equal(player.snapshot.position,4000)
+  await player.chapter(true)
+  assert.equal(player.snapshot.position,81000)
+  await player.seek(77000)
+  assert.equal(player.snapshot.position,77000)
+  await player.seekChapter(0)
+  assert.equal(player.snapshot.position,4000)
+})

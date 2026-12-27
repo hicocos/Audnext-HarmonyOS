@@ -1,3 +1,4 @@
+import { SkipSettings, SkipStore } from './SkipStore';
 import { Cancellation, Cancelled } from './Cancel';
 import { Book, MediaResource, Playback, Point, Session, Site, ensurePlayable } from './Models';
 import { ApiError, Client, mediaPath, NetworkError, safeId } from './Site';
@@ -22,19 +23,6 @@ interface Ticket {
   key: string;
   body: string;
   session?: Session;
-}
-
-export interface SkipSettings {
-  item_id: string;
-  revision: number;
-  intro_seconds: number;
-  outro_seconds: number;
-}
-
-export function validSkip(value: SkipSettings, item: string): boolean {
-  return value?.item_id === item && Number.isSafeInteger(value.revision) && value.revision >= 0 &&
-    [value.intro_seconds, value.outro_seconds].every(seconds =>
-      Number.isInteger(seconds) && seconds >= 0 && seconds <= 180);
 }
 
 export function skipTarget(time: BookClock, ms: number, skip: SkipSettings): number | undefined {
@@ -118,6 +106,7 @@ function validateTarget(result: Playback, current: Session, targetId?: string): 
 
 export class PlaybackApi {
   readonly client: Client;
+  readonly skips: SkipStore;
   private journal: Journal;
   private db: Store;
   private system: Services;
@@ -126,6 +115,7 @@ export class PlaybackApi {
   constructor(client: Client, journal: Journal, db: Store, system: Services) {
     if (journal.owner !== client.owner) throw new Error('播放账号不匹配');
     this.client = client;
+    this.skips = new SkipStore(client, db, system);
     this.journal = journal;
     this.db = db;
     this.system = system;
@@ -133,17 +123,6 @@ export class PlaybackApi {
 
   private path(session: Session): string {
     return 'playback/sessions/' + safeId(session.session_id);
-  }
-
-  savedSkip(item: string): SkipSettings | undefined {
-    const value = this.db.read<SkipSettings>(this.client.owner, 'skip', item);
-    if (value && validSkip(value, item)) return value;
-    return undefined;
-  }
-
-  saveSkip(value: SkipSettings): void {
-    if (!validSkip(value, value.item_id)) throw new Error('站点返回的片头片尾设置无效');
-    this.db.write(this.client.owner, 'skip', value.item_id, value);
   }
 
   private async retry<T>(send: () => Promise<T>, signal?: Cancellation): Promise<T> {

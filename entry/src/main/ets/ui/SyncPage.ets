@@ -116,7 +116,7 @@ export struct SyncPage {
     if (this.busy) return;
     this.busy = true;
     try {
-      await Promise.all([r.sync!.flush(), this.data.notes.flush()]);
+      await Promise.all([r.sync!.flush(), this.data.notes.flush(), r.skips?.flush()]);
     } catch (e) {
       if (r.books === this.data) r.message(explain(e as Error));
     } finally {
@@ -247,9 +247,10 @@ export struct SyncPage {
         Scroll() {
           Column({ space: 8 }) {
             Column({ space: 8 }) {
-              Text(r.pending ? r.pending + ' 条记录等待同步' : '本机没有待上传事件')
+              Text(r.pending + r.pendingSkips ? (r.pending + r.pendingSkips) + ' 条记录等待同步' : '本机没有待上传事件')
                 .fontSize(19).fontWeight(700).fontColor(r.p.ink)
               caption({ text: this.message || '联网后自动同步。', color: this.message ? r.p.orange : r.p.muted })
+              if (r.pendingSkips) { caption({ text: '片头片尾设置 · ' + r.pendingSkips + ' 本待同步', color: r.p.muted }) }
               if (this.last) { caption({ text: '上次同步检查 ' + stamp(this.last), color: r.p.muted }) }
               Button(this.busy || r.syncBusy ? '同步中…' : '立即同步').backgroundColor(r.p.primary).fontColor(r.p.onPrimary)
                 .height(46).fontSize(15).enabled(!this.busy && !r.syncBusy).onClick(() => this.flush())

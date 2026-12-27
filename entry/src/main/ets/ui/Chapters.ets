@@ -191,7 +191,7 @@ export struct Chapters {
     }.alignItems(HorizontalAlign.Start).width('100%').accessibilityGroup(true)
       .gesture(GestureGroup(GestureMode.Exclusive,
         LongPressGesture().onAction(() => r.mark(this.book, this.time.point(chapter.start_ms))),
-        TapGesture().onAction(() => r.play(this.book, chapter.start_ms))
+        TapGesture().onAction(() => r.play(this.book, chapter.start_ms, true))
       ))
   }
 

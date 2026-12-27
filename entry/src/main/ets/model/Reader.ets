@@ -1,3 +1,4 @@
+import { SkipStore } from '../core/SkipStore';
 import { Download, Downloads, validCopy } from '../core/Downloads';
 import { BatchState, CopyBatch } from '../core/CopyBatch';
 import { PageName, PanelName } from '../core/Navigation';
@@ -102,6 +103,8 @@ export class Reader {
   @Trace foregroundId: number = 0;
   @Trace syncBusy: boolean = false;
   @Trace pending: number = 0;
+  @Trace pendingSkips: number = 0;
+  skips?: SkipStore;
   @Trace seconds: number = 0;
   @Trace checking: boolean = false;
   @Trace updateStatus: string = '';
@@ -441,6 +444,7 @@ export class Reader {
       if (this.visible) this.refreshConnection();
       this.sync?.flush().catch(() => {});
       this.books?.notes.flush().catch(() => {});
+      if (this.pendingSkips) this.skips?.flush().catch(() => {});
       this.downloads?.run();
     }
   }
@@ -590,6 +594,17 @@ export class Reader {
     player.downloads = downloads;
     this.copies = downloads.list();
     this.player = player;
+    const skips = commands.skips;
+    this.skips = skips;
+    this.pendingSkips = skips.count();
+    skips.online = () => this.connected && this.client === client && !this.closing;
+    skips.onChange = value => {
+      if (this.client !== client || this.closing) return;
+      player.updateSkip(value);
+      this.pendingSkips = skips.count();
+    };
+    skips.onConflict = () => this.message('其他设备已修改片头片尾，已采用最新设置');
+    if (this.connected && this.pendingSkips) skips.flush().catch(() => {});
     this.sync = sync;
     this.journal = journal;
     const books = new Books(client, profile, this.db, journal);
@@ -813,6 +828,9 @@ export class Reader {
   private async releaseAccount(logout: boolean, keepActive: boolean): Promise<void> {
     const client = this.client;
     if (client) client.onExpired = undefined;
+    this.skips?.close();
+    this.skips = undefined;
+    this.pendingSkips = 0;
     this.favorites?.close();
     this.favorites = undefined;
     this.trackFavorite = undefined;
@@ -910,6 +928,7 @@ export class Reader {
     const epoch = ++this.foregroundId;
     this.checkAt = 0;
     this.ensureShelf();
+    if (this.connected && this.pendingSkips) this.skips?.flush().catch(() => {});
     this.followTrack(true);
     if (!this.connected) return;
     const books = this.books;
@@ -987,6 +1006,7 @@ export class Reader {
         this.lastAttempt = Date.now();
         this.sync?.flush().catch(() => {});
         this.books?.notes.flush().catch(() => {});
+        if (this.pendingSkips) this.skips?.flush().catch(() => {});
         if (this.visible) this.refreshConnection();
       }
     }
@@ -1007,6 +1027,7 @@ export class Reader {
     if (this.foreground && this.connected && Date.now() > this.lastAttempt + 30000 && !this.audio.playing && this.sync) {
       this.lastAttempt = Date.now();
       this.books?.notes.flush().catch(() => {});
+      if (this.pendingSkips) this.skips?.flush().catch(() => {});
       this.sync.flush().catch(() => {});
     }
   }
@@ -1100,15 +1121,16 @@ export class Reader {
     else if (start && !this.audio.playing && !this.audio.loading) this.player?.play();
   }
 
-  play(book: Book, at?: number): void {
+  play(book: Book, at?: number, chapterStart: boolean = false): void {
     this.panel = '';
     this.expanded = this.expanded || !this.sideAllowed;
     this.bars();
     if (this.audio.book?.item_id === book.item_id && !this.audio.error && this.audio.message !== '已听完' &&
       (at === undefined || book.media_version_id === this.audio.book.media_version_id)) {
-      if (at !== undefined) this.player?.seek(at);
+      if (at !== undefined && chapterStart) this.player?.seekChapter(at);
+      else if (at !== undefined) this.player?.seek(at);
       this.player?.play();
-    } else this.player?.open(book.item_id, at, true, undefined, at !== undefined ? book.media_version_id : undefined);
+    } else this.player?.open(book.item_id, at, true, undefined, at !== undefined ? book.media_version_id : undefined, chapterStart);
   }
 
   playQueue(items: QueueItem[], index: number, title: string = '收藏连播'): void {
