@@ -1,11 +1,13 @@
-import { SoundBars, CoverHalo } from './SoundLight';
+import { JacketLight } from '../core/Jacket';
+import { JacketWash } from './JacketWash';
+import { SoundBars } from './SoundLight';
 import { Book, Chapter, Bookmark, people } from '../core/Models';
 import { clock, clamp, percent } from '../core/Timeline';
 import { NowPlaying } from '../core/Player';
 import { r } from '../model/Reader';
 import { action, alpha, Backdrop, Glass, glyph } from './Theme';
 import { effectLabel } from '../core/AudioSettings';
-import { Cover, coverTint } from './Cover';
+import { Cover } from './Cover';
 import { hint, link, loading, progressLine } from './Common';
 import { Chapters } from './Chapters';
 import { QueueDirectory } from './Queue';
@@ -44,7 +46,7 @@ export struct ListeningPage {
   @Local preview: number = -1;
   @Local span: number = 0;
   @Local controlsWidth: number = 360;
-  @Local ink: string = '';
+  @Local tones?: JacketLight;
   @Local marks: Bookmark[] = [];
   @Local feedback: string = '';
   private request = 0;
@@ -80,7 +82,7 @@ export struct ListeningPage {
     this.marks = [];
     this.preview = -1;
     if (!book) return;
-    this.ink = coverTint(book.title);
+    this.tones = undefined;
     this.loadMarks(book, id);
   }
 
@@ -164,9 +166,8 @@ export struct ListeningPage {
   @Builder
   jacket($$: JacketArgs) {
     Stack() {
-      Cover({ book: $$.book, large: true, radius: 21, onInk: (color: string) => { this.ink = color; } })
-        .width('100%').height('100%')
-      if (r.pp.clear && !r.prefs.bedtime) { CoverHalo({ ink: this.ink }) }
+      Cover({ book: $$.book, large: true, fitted: r.pp.clear, radius: 21,
+        onLight: (tones: JacketLight) => { this.tones = tones; } }).width('100%').height('100%')
       if (r.prefs.bedtime) {
         Row().width('100%').height('100%').borderRadius(21).backgroundColor('#73000000')
       }
@@ -174,8 +175,7 @@ export struct ListeningPage {
         Text(this.feedback).fontColor('#FFFFFF').fontSize(15).fontWeight(600)
           .padding({ top: 11, bottom: 11, left: 18, right: 18 }).borderRadius(28).backgroundColor('#AD000000')
       }
-    }.width(this.side).height(this.side).padding(r.pp.glass ? 6 : 0)
-      .attributeModifier(new Glass(r.pp, 29, r.pp.clear ? '#72FFFFFF' : r.pp.surface))
+    }.width(this.side).height(this.side)
       .scale({ x: this.state.playing || !r.pp.move ? 1 : 0.925, y: this.state.playing || !r.pp.move ? 1 : 0.925 })
       .animation({ duration: r.pp.move ? 290 : 0, curve: Curve.EaseOut })
       .accessibilityText($$.book.title + '封面')
@@ -377,7 +377,7 @@ export struct ListeningPage {
   panelBook($$: BodyArgs) {
     if (this.directory || this.panelArt < 145) {
       Row({ space: 13 }) {
-        Cover({ book: $$.book, radius: 15 }).width(this.panelArt).height(this.panelArt)
+        Cover({ book: $$.book, fitted: r.pp.clear, radius: 15 }).width(this.panelArt).height(this.panelArt)
         Column({ space: 5 }) {
           Text($$.book.title).fontSize(19).lineHeight(25).fontWeight(700).fontColor(r.pp.ink)
             .maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
@@ -388,7 +388,7 @@ export struct ListeningPage {
       }.width('100%').padding(this.shortPanel ? 8 : 11).borderRadius(20).backgroundColor(r.pp.selected)
         .accessibilityGroup(true).onClick(() => r.go('detail', $$.book.item_id))
     } else {
-      Cover({ book: $$.book, radius: 21, large: true }).width(this.panelArt).height(this.panelArt)
+      Cover({ book: $$.book, fitted: r.pp.clear, radius: 21, large: true }).width(this.panelArt).height(this.panelArt)
         .onClick(() => r.go('detail', $$.book.item_id))
       Text($$.book.title).fontSize(14).fontColor(r.pp.muted).margin({ top: 12 })
         .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
@@ -446,17 +446,9 @@ export struct ListeningPage {
   @Builder
   fullScreen() {
     Stack() {
-      Backdrop({ p: r.pp, wash: r.pp.dark ? 0.4 : 0.62 })
-      if (r.pp.clear && !r.pp.night && this.state.book) {
-        Column().width('100%').height('100%')
-          .linearGradient({ angle: 180, colors: [
-            [alpha(this.ink || '#2F5954', r.pp.dark ? 0.31 : 0.19), 0],
-            [alpha(this.ink || '#2F5954', 0.12), 0.48], [alpha(r.pp.paper, 0.21), 1]] })
-        if (this.state.book!.cover?.url) {
-          Cover({ book: this.state.book!, radius: 0, lettering: false }).width(158).height(158)
-            .blur(45).scale({ x: r.height / 125, y: r.height / 125 }).opacity(0.23)
-            .hitTestBehavior(HitTestMode.None)
-        }
+      Backdrop({ p: r.pp })
+      if (r.pp.clear && !r.pp.night && this.state.book && this.tones) {
+        JacketWash({ tones: this.tones, dark: r.pp.dark })
       }
       Column() {
         this.header()

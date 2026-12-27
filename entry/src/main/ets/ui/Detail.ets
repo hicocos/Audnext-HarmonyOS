@@ -1,6 +1,10 @@
+import { JacketLight } from '../core/Jacket';
+import { catalog } from '../core/Library';
+import { Artwork } from '../platform/Artwork';
+import { JacketWash } from './JacketWash';
 import { TabBody } from './TabBody';
-import { Book, Bookmark, Person, Progress as ServerProgress, statusText } from '../core/Models';
-import { Works, albumDescription, relatedQuery, seriesLabel, volumeLabel } from '../core/Works';
+import { Book, Bookmark, Entity, Page, Person, Progress as ServerProgress, statusText } from '../core/Models';
+import { Works, albumDescription, personImage, relatedQuery, seriesLabel, volumeLabel } from '../core/Works';
 import { BookClock, clock, percent } from '../core/Timeline';
 import { ApiError, NetworkError, explain, safeId } from '../core/Site';
 import { Books } from '../model/Books';
@@ -49,6 +53,8 @@ export struct DetailPage {
   @Local time?: BookClock;
   @Local error: string = '';
   @Local ink: string = '';
+  @Local tones?: JacketLight;
+  @Local portrait?: Artwork;
   @Local at: number = 0;
   @Local marks: Bookmark[] = [];
   @Local marksError: string = '';
@@ -141,6 +147,7 @@ export struct DetailPage {
         return;
       }
       this.loadMarks();
+      this.loadPortrait(result, id);
       this.data.loadCompletion(this.item).catch(() => {});
       api.get<ServerProgress>(path + '/progress').then((value: ServerProgress) => {
         if (this.dead || id !== this.serial || local?.pending || r.client !== api) return;
@@ -158,6 +165,21 @@ export struct DetailPage {
       }
       this.error = explain(e as Error);
     }
+  }
+
+  private async loadPortrait(book: Book, id: number): Promise<void> {
+    const person = book.narrators?.[0] ?? book.authors?.[0];
+    const client = r.client;
+    if (!person || !client || !r.connected) return;
+    try {
+      const group = book.narrators?.length ? 'narrators' : 'authors';
+      const page = await client.get<Page<Entity>>(catalog({ library: book.library_id, text: person.name,
+        category: group, limit: 12, numbered: false }));
+      if (this.dead || r.client !== client || this.serial !== id) return;
+      const path = personImage(page.items.find((row: Entity) => row.entity_id === person.id)?.avatar);
+      const art = path ? await r.art?.load(path, false) : undefined;
+      if (!this.dead && this.serial === id && r.client === client) this.portrait = art;
+    } catch {}
   }
 
   @Monitor('data.marksSignal')
@@ -208,7 +230,16 @@ export struct DetailPage {
   }
 
   private get hero(): number {
-    return Math.max(180, Math.min(270, r.width * 0.57));
+    const scale = Math.min(3, Math.max(1, r.prefs.font ? r.prefs.font / 100 : r.context?.config.fontSizeScale ?? 1));
+    if (r.p.clear) {
+      const people = this.book?.narrators?.length || this.book?.authors?.length;
+      return Math.min(224, Math.max(122, r.contentWidth * 0.42)) + (people ? 94 : 58) * scale;
+    }
+    return Math.max(84 + 96 * scale, Math.min(270, r.contentWidth * 0.57));
+  }
+
+  private get headingInk(): string {
+    return r.p.clear ? r.p.ink : '#FFFFFF';
   }
 
   private get headerHeight(): number {
@@ -227,19 +258,19 @@ export struct DetailPage {
   bar($$: BarArgs) {
     Row({ space: 9 }) {
       Stack() {
-        action({ icon: $r('app.media.ic_arrow_back'), label: '返回', color: '#FFFFFF', tap: () => r.back() })
-      }.width(47).height(44).attributeModifier(new Glass(r.p, 23, '#391B2028'))
-      Text($$.book.title).layoutWeight(1).fontSize(16).fontWeight(600).fontColor('#FFFFFF')
+        action({ icon: $r('app.media.ic_arrow_back'), label: '返回', color: this.headingInk, tap: () => r.back() })
+      }.width(47).height(44).attributeModifier(new Glass(r.p, 23, r.p.clear ? '' : '#391B2028'))
+      Text($$.book.title).layoutWeight(1).fontSize(16).fontWeight(600).fontColor(this.headingInk)
         .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).opacity(this.collapsed ? 1 : 0)
         .animation({ duration: r.p.move ? 145 : 0 })
       Row() {
         action({ icon: this.data.favorite($$.book) ? $r('app.media.ic_favorite_filled') : $r('app.media.ic_favorite'),
-          label: this.data.favorite($$.book) ? '取消收藏专辑' : '收藏专辑', color: '#FFFFFF', tap: () => r.favorite($$.book) })
-        action({ icon: $r('app.media.ic_playlist_add'), label: '加入书单', color: '#FFFFFF', tap: () => this.more($$.book, 'listPicker') })
-        action({ icon: $r('app.media.ic_more_horiz'), label: '更多书籍操作', color: '#FFFFFF', tap: () => this.more($$.book, 'albumMenu') })
-      }.height(44).padding({ left: 3, right: 3 }).attributeModifier(new Glass(r.p, 23, '#35191E25'))
+          label: this.data.favorite($$.book) ? '取消收藏专辑' : '收藏专辑', color: this.data.favorite($$.book) ? r.p.clear && !r.p.dark ? '#BC274F' : '#FF8CA7' : this.headingInk, tap: () => r.favorite($$.book) })
+        action({ icon: $r('app.media.ic_playlist_add'), label: '加入书单', color: this.headingInk, tap: () => this.more($$.book, 'listPicker') })
+        action({ icon: $r('app.media.ic_more_horiz'), label: '更多书籍操作', color: this.headingInk, tap: () => this.more($$.book, 'albumMenu') })
+      }.height(44).padding({ left: 3, right: 3 }).attributeModifier(new Glass(r.p, 23, r.p.clear ? '' : '#35191E25'))
     }.height(this.headerHeight).width('100%').padding({ top: r.top, left: 10, right: 12 })
-      .backgroundColor(this.collapsed ? mix(this.ink, '#171820', 0.64) : '#00000000')
+      .backgroundColor(this.collapsed ? r.p.clear ? alpha(r.p.surface, 0.95) : mix(this.ink, '#171820', 0.64) : '#00000000')
       .animation({ duration: r.p.move ? 145 : 0 })
   }
 
@@ -248,15 +279,17 @@ export struct DetailPage {
     Row({ space: 6 }) {
       if (leading) {
         Stack() {
-          Text(person.name.slice(0, 1)).fontColor('#FFFFFF').fontSize(11)
-        }.width(22).height(22).borderRadius(12).backgroundColor('#38FFFFFF')
+          if (this.portrait) {
+            Image(this.portrait.pixels).width('100%').height('100%').objectFit(ImageFit.Cover).draggable(false)
+          } else { Text(person.name.slice(0, 1)).fontColor(this.headingInk).fontSize(11) }
+        }.width(22).height(22).borderRadius(12).clip(true).backgroundColor(r.p.clear ? r.p.selected : '#38FFFFFF')
           .border({ width: 0.7, color: '#80FFFFFF', radius: 12 })
       }
-      Text(person.name + ' ' + type).fontColor(leading ? '#FFFFFF' : '#DCFFFFFF').fontSize(14)
+      Text(person.name + ' ' + type).fontColor(leading ? this.headingInk : alpha(this.headingInk, 0.82)).fontSize(14)
         .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).constraintSize({ maxWidth: r.width * 0.36 })
     }.height(39).onClick(() => {
       const people = kind === 'narrators' ? this.book?.narrators : this.book?.authors;
-      if (this.book && people && people.length > 1) this.more(this.book, 'art');
+      if (this.book && ((people?.length ?? 0) > 1 || leading && (this.book.authors?.length ?? 0) + (this.book.narrators?.length ?? 0) > 2)) this.more(this.book, 'art');
       else r.go('entity', kind + '/' + person.id, person.name);
     })
   }
@@ -264,22 +297,31 @@ export struct DetailPage {
   @Builder
   art($$: ArtArgs) {
     Stack({ alignContent: Alignment.Bottom }) {
-      Cover({ book: $$.book, large: true, radius: 0, lettering: false, onInk: (c: string) => { this.ink = c; } })
-        .width('100%').height(Math.max(r.width, this.hero + this.headerHeight)).offset({ y: Math.max(0,
-          (r.width - this.hero - this.headerHeight) * 0.5) })
-      Column().width('100%').height('100%').linearGradient({ angle: 180, colors: [
-        ['#40111B26', 0], ['#180A0B13', 0.25], [alpha(mix(this.ink, '#191725', 0.76), 0.9), 0.95],
-        [mix(this.ink, '#191725', 0.76), 1]] })
+      if (!r.p.clear) {
+        Cover({ book: $$.book, large: true, radius: 0, lettering: false, onInk: (c: string) => { this.ink = c; } })
+          .width('100%').height(Math.max(r.width, this.hero + this.headerHeight)).offset({ y: Math.max(0,
+            (r.width - this.hero - this.headerHeight) * 0.5) })
+        Column().width('100%').height('100%').linearGradient({ angle: 180, colors: [
+          ['#40111B26', 0], ['#180A0B13', 0.25], [alpha(mix(this.ink, '#191725', 0.76), 0.9), 0.95],
+          [mix(this.ink, '#191725', 0.76), 1]] })
+      }
       Column({ space: 6 }) {
-        Text($$.book.title).fontSize(23).fontWeight(FontWeight.Bold).fontColor('#FFFFFF').lineHeight(30)
-          .textAlign(TextAlign.Center).maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
-          .textShadow({ radius: 6, color: '#6A000000', offsetY: 2 })
-        Row({ space: 9 }) {
-          if ($$.book.narrators?.length) { this.author($$.book.narrators![0], 'narrators', '演播', true) }
-          if ($$.book.narrators?.length && $$.book.authors?.length) { Text('·').fontSize(14).fontColor('#DDFFFFFF') }
-          if ($$.book.authors?.length) { this.author($$.book.authors![0], 'authors', '著', !$$.book.narrators?.length) }
+        if (r.p.clear) {
+          Cover({ book: $$.book, large: true, fitted: true,
+            onLight: (value: JacketLight) => { this.tones = value; } })
+            .width('100%').layoutWeight(1).margin({ top: this.headerHeight + 7 })
         }
-      }.width('100%').padding({ left: 16, right: 16, bottom: 12 })
+        Text($$.book.title).fontSize(23).fontWeight(FontWeight.Bold).fontColor(this.headingInk).lineHeight(30)
+          .textAlign(TextAlign.Center).maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
+          .textShadow({ radius: r.p.clear ? 0 : 6, color: r.p.clear ? '#00000000' : '#6A000000', offsetY: 2 })
+        if ($$.book.narrators?.length || $$.book.authors?.length) {
+          Row({ space: 9 }) {
+            if ($$.book.narrators?.length) { this.author($$.book.narrators![0], 'narrators', '演播', true) }
+            if ($$.book.narrators?.length && $$.book.authors?.length) { Text('·').fontSize(14).fontColor(alpha(this.headingInk, 0.65)) }
+            if ($$.book.authors?.length) { this.author($$.book.authors![0], 'authors', '著', !$$.book.narrators?.length) }
+          }
+        }
+      }.width('100%').height(r.p.clear ? '100%' : undefined).padding({ left: 16, right: 16, bottom: 12 })
     }.width('100%').height(this.hero + this.headerHeight).clip(true)
       .onClick(() => this.more($$.book, 'art'))
   }
@@ -511,8 +553,10 @@ export struct DetailPage {
       Column() {
         this.art({ book: $$.book })
         Stack({ alignContent: Alignment.Top }) {
-          Row().width('100%').height(44).linearGradient({ angle: 180, colors: [
-            [mix(this.ink, '#191725', 0.76), 0], [alpha(mix(this.ink, '#191725', 0.76), 0), 1]] })
+          if (!r.p.clear) {
+            Row().width('100%').height(44).linearGradient({ angle: 180, colors: [
+              [mix(this.ink, '#191725', 0.76), 0], [alpha(mix(this.ink, '#191725', 0.76), 0), 1]] })
+          }
           Column() {
             if (this.time) { this.stats({ book: $$.book, time: this.time }) }
             if (!r.playableCopy($$.book) && (statusText($$.book) || !this.time || !$$.book.permissions?.play || r.profile?.site.web_playback === false)) {
@@ -569,6 +613,7 @@ export struct DetailPage {
   build() {
     Stack({ alignContent: Alignment.Top }) {
       if (this.book) {
+        if (r.p.clear && !r.p.night && this.tones) { JacketWash({ tones: this.tones, dark: r.p.dark }) }
         this.album({ book: this.book })
       } else {
         Column() {

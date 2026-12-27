@@ -25,13 +25,15 @@ export struct SoundBars {
 @ComponentV2
 export struct CoverHalo {
   @Param ink: string = '#2F5954';
+  @Param corner: number = 21;
+  @Param live: boolean = true;
 
   @Computed
-  get energy(): number { return r.light?.intensity ?? 0; }
+  get energy(): number { return this.live ? r.light?.intensity ?? 0 : 0; }
 
   build() {
-    Row().width('100%').height('100%').borderRadius(21)
-      .border({ width: 1.8, radius: 21, color: alpha(mix(this.ink || '#2F5954', '#FFFFFF', 0.62),
+    Row().width('100%').height('100%').borderRadius(this.corner)
+      .border({ width: 1.8, radius: this.corner, color: alpha(mix(this.ink || '#2F5954', '#FFFFFF', 0.62),
         (r.pp.dark ? 0.54 : 0.35) + this.energy * 0.44) })
       .shadow({ radius: 16 + 22 * this.energy, color: alpha(this.ink || '#2F5954', 0.27 + this.energy * 0.39) })
       .linearGradient({ angle: 136, colors: [[alpha('#FFFFFF', 0.14 + this.energy * 0.09), 0],
@@ -43,11 +45,23 @@ export struct CoverHalo {
 
 @ComponentV2
 export struct DockReflection {
+  @Local span: number = 0;
+
+  @Computed
+  get spot(): number {
+    const at = r.audio.duration ? Math.max(0, Math.min(1, r.audio.position / r.audio.duration)) : 0;
+    return 27 + Math.max(0, this.span - 54) * at;
+  }
+
   build() {
     if (r.light) {
-      Row().width('100%').height('100%').borderRadius(38)
-        .border({ width: 1.6, radius: 38, color: alpha(mix(r.p.primary, '#FFFFFF', 0.43), r.light.intensity * 0.62) })
-        .animation({ duration: r.p.move ? 105 : 0, curve: Curve.EaseOut })
+      Stack({ alignContent: Alignment.Top }) {
+        Row().width('100%').height(2.4).radialGradient({
+          center: [this.spot, 0], radius: 43,
+          colors: [[alpha('#FFFFFF', 0.29 + r.light.intensity * 0.65), 0], ['#00FFFFFF', 1]]
+        }).animation({ duration: r.p.move ? 90 : 0, curve: Curve.Linear })
+      }.width('100%').height('100%').borderRadius(38).clip(true)
+        .onAreaChange((_: Area, area: Area) => { this.span = Number(area.width); })
         .hitTestBehavior(HitTestMode.None).accessibilityLevel('no')
     }
   }

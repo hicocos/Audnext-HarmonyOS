@@ -1,3 +1,5 @@
+import { JacketLight } from '../core/Jacket';
+import { JacketWash } from './JacketWash';
 import { DockReflection } from './SoundLight';
 import { Book } from '../core/Models';
 import { r } from '../model/Reader';
@@ -12,6 +14,8 @@ interface CenterArgs {
 @ComponentV2
 export struct Dock {
   @Local span: number = 0;
+  @Local light?: JacketLight;
+  @Local lit: string = '';
   @Local held: number = -1;
 
   private open(play: boolean): void {
@@ -35,7 +39,10 @@ export struct Dock {
     Stack() {
       Stack() {
         if ($$.book) {
-          Cover({ book: $$.book, radius: 23, lettering: false }).width(44).height(44)
+          Cover({ book: $$.book, radius: 23, lettering: false, onLight: (tones: JacketLight) => {
+            this.light = tones;
+            this.lit = $$.book?.item_id ?? '';
+          } }).width(44).height(44)
           Circle().width(44).height(44).fill('#43000000')
         }
         glyph({ icon: r.audio.error ? $r('app.media.ic_priority_high') :
@@ -65,6 +72,9 @@ export struct Dock {
   build() {
     Column() {
       Stack({ alignContent: Alignment.Start }) {
+        if (this.light && this.lit === r.lead()?.item_id && r.p.clear && !r.p.night) {
+          JacketWash({ tones: this.light, dark: r.p.dark, dock: true })
+        }
         Row().width(this.span * 0.196).height('100%')
           .backgroundColor(r.p.clear ? alpha(r.p.primary, 0.16) : r.p.selected)
           .linearGradient({ angle: 180, colors: [['#10072027', 0], ['#00FFFFFF', 0.36],

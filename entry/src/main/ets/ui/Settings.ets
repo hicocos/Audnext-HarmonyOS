@@ -1,3 +1,4 @@
+import { GlassSample } from './GlassSample';
 import { Download, humanBytes } from '../core/Downloads';
 import { TabBody } from './TabBody';
 import { sleepSetting } from './Sleep';
@@ -19,21 +20,7 @@ interface StyleSample {
 @Builder
 function material($$: StyleSample) {
   Column() {
-    Stack() {
-      if ($$.glass) {
-        Image(r.p.dark ? $r('app.media.tide_night') : $r('app.media.tide_day'))
-          .width('100%').height('100%').draggable(false)
-      }
-      Row({ space: 7 }) {
-        Row().width(18).height(18).borderRadius(10).backgroundColor(r.p.primary)
-        Column({ space: 4 }) {
-          Row().width('86%').height(4).borderRadius(4).backgroundColor(alpha(r.p.ink, 0.74))
-          Row().width('55%').height(3).borderRadius(3).backgroundColor(alpha(r.p.ink, 0.42))
-        }.layoutWeight(1).alignItems(HorizontalAlign.Start)
-      }.width('83%').height(34).padding({ left: 8, right: 8 }).borderRadius(19)
-        .backgroundColor($$.glass ? alpha(r.p.surface, 0.52) : r.p.light)
-        .border({ width: $$.glass ? 1 : 0, color: '#A6FFFFFF' })
-    }.width('100%').height(76).borderRadius(12).clip(true).backgroundColor(r.p.surface)
+    GlassSample({ liquid: $$.glass })
     Row() {
       Text($$.glass ? '液态玻璃' : '经典').fontSize(14).fontColor($$.selected ? r.p.primary : r.p.ink)
         .fontWeight($$.selected ? 700 : 500).layoutWeight(1)

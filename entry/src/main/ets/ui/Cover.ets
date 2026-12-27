@@ -1,3 +1,4 @@
+import { CoverHalo } from './SoundLight';
 import { JacketLight } from '../core/Jacket';
 import { Book } from '../core/Models';
 import { Artwork } from '../platform/Artwork';
@@ -173,7 +174,10 @@ export struct Cover {
       this.art = image;
     }
     this.onInk(this.art?.tint ?? coverTint(this.book.title));
-    this.onLight(this.art?.light ?? illustrationLight(this.book.title));
+    if (this.art) {
+      const tint = this.art.tint;
+      this.onLight(this.art.light ?? { upper: tint, lower: mix(tint, '#102E43', 0.3), accent: mix(tint, '#B9E2E3', 0.3) });
+    } else this.onLight(illustrationLight(this.book.title));
   }
 
   @Computed
@@ -224,6 +228,10 @@ export struct Cover {
           Illustration({ title: this.book.title, showTitle: this.lettering })
         }
         if ((this.fitted || this.shelf) && r.p.clear) { this.edge() }
+        if (this.fitted && this.large && r.p.clear && !(r.prefs.bedtime && r.expanded)) {
+          CoverHalo({ ink: this.art?.light?.upper ?? this.art?.tint ?? coverTint(this.book.title),
+            corner: this.corner, live: this.book.item_id === r.audio.book?.item_id })
+        }
       }.width(this.fitted && this.printWidth ? this.printWidth : '100%')
         .height(this.fitted && this.printHeight ? this.printHeight : '100%')
         .backgroundColor(this.contain ? Color.Transparent : r.p.light).borderRadius(this.corner).clip(true)
