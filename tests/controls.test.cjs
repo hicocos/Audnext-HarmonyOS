@@ -1,0 +1,146 @@
+const test = require('node:test')
+const assert = require('node:assert/strict')
+const fs = require('node:fs')
+const path = require('node:path')
+const ts = require('typescript')
+const {emptyPlayer} = require('../.cache/tests/Player')
+
+const source = fs.readFileSync(path.join(__dirname, '../entry/src/main/ets/platform/SystemControls.ets'), 'utf8')
+const js = ts.transpileModule(source, {compilerOptions:{target:ts.ScriptTarget.ES2021,
+  module:ts.ModuleKind.CommonJS}}).outputText
+
+function setup(version = 18, background = true) {
+  const states = [], metadata = [], actions = [], tasks = [], listeners = new Map()
+  const session = {
+    on(name, callback) { listeners.set(name, callback) },
+    async setLaunchAbility(launcher) { assert.equal(launcher.wants[0].parameters.player, true) },
+    async activate() { actions.push('active') },
+    async setAVMetadata(info) { metadata.push(info) },
+    async setAVPlaybackState(state) { states.push(state) },
+    async deactivate() { actions.push('off') },
+    async destroy() { actions.push('destroy') }
+  }
+  const manager = {
+    async startBackgroundRunning(_context, modes) {
+      assert.deepEqual(modes, ['audioPlayback'])
+      tasks.push('start')
+      return {continuousTaskId: 45}
+    },
+    async stopBackgroundRunning() { tasks.push('stop') },
+    on(type, listener) { assert.ok(version >= 15); this.listener = listener },
+    off(type, listener) { if (listener === this.listener) this.listener = undefined }
+  }
+  const modules = {
+    '@kit.AbilityKit': {wantAgent:{getWantAgent:async options=>options,OperationType:{},WantAgentFlags:{}}},
+    '@kit.AVSessionKit': {avSession:{createAVSession:async()=>session,PlaybackState:{
+      PLAYBACK_STATE_BUFFERING:1, PLAYBACK_STATE_PLAY:2, PLAYBACK_STATE_PAUSE:3
+    }}},
+    '@kit.BasicServicesKit': {deviceInfo:{sdkApiVersion:version}},
+    '@kit.BackgroundTasksKit': {backgroundTaskManager:manager}
+  }
+  const mod = {}
+  new Function('exports','require','canIUse',js)(mod, name => {
+    if (name.startsWith('../core/')) return require('../.cache/tests/' + name.slice(8))
+    assert.ok(Object.hasOwn(modules,name),name)
+    return modules[name]
+  }, () => background)
+  const state = {...emptyPlayer(), book:{item_id:'book',media_version_id:'v',title:'山谷'},
+    chapter:{chapter_id:'c1',title:'潮汐',start_ms:0,end_ms:60000}, duration:150000,
+    playing:true, position:3000, index:0, speed:1.25}
+  const player = {snapshot: state, onMessage:message=>actions.push('warning')}
+  for (const name of ['play','pause','stop','chapter','jump','seek']) {
+    player[name] = arg => actions.push(arg === undefined ? name : [name,arg])
+  }
+  const art = {load:async()=>undefined}
+  const controls = new mod.SystemControls({abilityInfo:{}}, player, art)
+  controls.changeSpeed = n => actions.push(['rate',n])
+  async function update(changes = {}) {
+    player.snapshot = {...player.snapshot,...changes}
+    controls.update(player.snapshot)
+    await controls.serial
+  }
+  return {states, metadata, actions, tasks, art, controls, session, listeners, update, manager, state}
+}
+
+test('system transport uses one session across buffering and keeps background work tied to playback',async()=>{
+  const {actions,tasks,listeners,update,controls,states} = setup()
+  await update({playing:false})
+  assert.deepEqual(actions, [])
+  await update({playing:true})
+  await update({loading:true, playing:false})
+  await update({loading:false, playing:true})
+  assert.deepEqual(tasks,['start'])
+  for (const cmd of ['play','pause','playNext','playPrevious','fastForward','rewind','stop']) listeners.get(cmd)()
+  listeners.get('seek')(77777)
+  listeners.get('setSpeed')(1.3)
+  listeners.get('setSpeed')(7)
+  assert.deepEqual(actions, ['active','play','pause',['chapter',true],['chapter',false],
+    ['jump',true],['jump',false],'stop',['seek',77777],['rate',1.3]])
+  await update({playing:false})
+  assert.equal(states.at(-1).state,3)
+  await update({playing:true})
+  await controls.close()
+  listeners.get('play')()
+  assert.deepEqual(tasks,['start','stop','start','stop'])
+  assert.deepEqual(actions.slice(-2), ['off','destroy'])
+})
+
+test('lock-screen times and seeks are relative to a queued track, even inside one chapter',async()=>{
+  const {actions,states,metadata,update,listeners} = setup()
+  await update({singleTrack:true})
+  await update({singleTrack:true,chapter:{chapter_id:'t2',start_ms:60000,end_ms:150000,title:'下篇'},position:76912})
+  assert.equal(metadata.at(-1).title, '下篇')
+  assert.equal(metadata.at(-1).duration,90000)
+  assert.equal(states.at(-1).position.elapsedTime,16912)
+  listeners.get('seek')(40)
+  listeners.get('seek')(90000)
+  assert.deepEqual(actions.slice(-2),[['seek',60040],['seek',149999]])
+})
+
+test('only cancelling the active continuous task pauses audio, and the listener is detached',async()=>{
+  const {actions,update,manager,controls} = setup()
+  await update()
+  manager.listener({id:22,reason:1})
+  assert.deepEqual(actions,['active'])
+  manager.listener({id:45,reason:1})
+  assert.ok(actions.includes('pause'))
+  await controls.close()
+  assert.equal(manager.listener, undefined)
+})
+
+test('older devices keep playback controls without task cancellation support',async()=>{
+  for (const background of [false,true]) {
+    const {update,manager,controls,tasks,states} = setup(12,background)
+    await update()
+    assert.equal(manager.listener,undefined)
+    assert.equal(states.at(-1).state,2)
+    await controls.close()
+    assert.deepEqual(tasks,background?['start','stop']:[])
+  }
+})
+
+test('cover art which arrives after a book switch cannot replace active lock-screen metadata', async () => {
+  const {art, state, update, metadata, controls} = setup()
+  const jobs = []
+  art.load = async url => new Promise(resolve => jobs.push(resolve))
+  await update({book:{...state.book, cover:{url:'/old'}}})
+  await update({book:{...state.book, item_id:'new', title:'山谷 下',cover:{url:'/new'}}})
+  jobs[1]({pixels:'new cover'})
+  await new Promise(resolve => setImmediate(resolve))
+  jobs[0]({pixels:'old cover'})
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(metadata.at(-1).assetId,'new')
+  assert.equal(metadata.at(-1).mediaImage,'new cover')
+  await controls.close()
+})
+
+test('a failed state write does not leave a continuous task running while paused', async () => {
+  const {session, update, controls, tasks, actions} = setup()
+  await update()
+  session.setAVPlaybackState = async () => { throw new Error('media service disconnected') }
+  await update({playing:false})
+  await update({position:4000, playing:false})
+  await controls.close()
+  assert.deepEqual(tasks, ['start', 'stop'])
+  assert.equal(actions.filter(v=>v==='warning').length,1)
+})

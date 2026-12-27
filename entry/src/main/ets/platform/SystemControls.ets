@@ -2,6 +2,7 @@ import { common, wantAgent, WantAgent } from '@kit.AbilityKit';
 import { avSession } from '@kit.AVSessionKit';
 import { backgroundTaskManager } from '@kit.BackgroundTasksKit';
 import { image } from '@kit.ImageKit';
+import { deviceInfo } from '@kit.BasicServicesKit';
 import { NowPlaying, Player } from '../core/Player';
 import { people } from '../core/Models';
 import { Artworks } from './Artwork';
@@ -14,6 +15,16 @@ export class SystemControls {
   private session?: avSession.AVSession;
   private launcher?: WantAgent;
   private running: boolean = false;
+  private closed = false;
+  private taskId?: number;
+  private listening = false;
+  private cancelled = (info: backgroundTaskManager.ContinuousTaskCancelInfo): void => {
+    if (this.closed || !this.running || this.taskId !== info.id) return;
+    this.taskId = undefined;
+    this.running = false;
+    this.player.pause();
+    this.player.onMessage?.('后台任务已结束，播放已暂停');
+  };
   private serial: Promise<void> = Promise.resolve();
   private key: string = '';
   private last: string = '';
@@ -31,16 +42,22 @@ export class SystemControls {
   private async activate(): Promise<void> {
     const session = await avSession.createAVSession(this.context, 'Audnext', 'audio');
     try {
-      session.on('play', () => { this.player.play(); });
-      session.on('pause', () => { this.player.pause(); });
-      session.on('stop', () => { this.player.stop(); });
-      session.on('playNext', () => { this.player.chapter(true); });
-      session.on('playPrevious', () => { this.player.chapter(false); });
-      session.on('fastForward', () => { this.player.jump(true); });
-      session.on('rewind', () => { this.player.jump(false); });
-      session.on('seek', (at: number) => { this.player.seek(at); });
+      const current = (): boolean => !this.closed && this.session === session;
+      session.on('play', () => { if (current()) this.player.play(); });
+      session.on('pause', () => { if (current()) this.player.pause(); });
+      session.on('stop', () => { if (current()) this.player.stop(); });
+      session.on('playNext', () => { if (current()) this.player.chapter(true); });
+      session.on('playPrevious', () => { if (current()) this.player.chapter(false); });
+      session.on('fastForward', () => { if (current()) this.player.jump(true); });
+      session.on('rewind', () => { if (current()) this.player.jump(false); });
+      session.on('seek', (at: number) => {
+        if (!current() || !Number.isFinite(at)) return;
+        const state = this.player.snapshot;
+        const track = state.singleTrack ? state.chapter : undefined;
+        this.player.seek(track ? Math.min(track.end_ms - 1, track.start_ms + Math.max(0, at)) : at);
+      });
       session.on('setSpeed', (speed: number) => {
-        if (rateAllowed(speed)) this.changeSpeed?.(speed);
+        if (current() && rateAllowed(speed)) this.changeSpeed?.(speed);
       });
       this.launcher = await wantAgent.getWantAgent({
         wants: [{ bundleName: this.context.abilityInfo.bundleName, abilityName: this.context.abilityInfo.name,
@@ -59,7 +76,9 @@ export class SystemControls {
   }
 
   update(state: NowPlaying): void {
-    const key = [state.book?.item_id ?? '', state.index, state.speed, state.playing, state.loading,
+    if (this.closed) return;
+    const key = [state.book?.item_id ?? '', state.book?.media_version_id, state.chapter?.chapter_id, state.singleTrack,
+      state.index, state.speed, state.playing, state.loading,
       state.error, state.message].join('|');
     const t = Date.now();
     const estimated = this.position + (state.playing && !state.loading ? (t - this.tick) * state.speed : 0);
@@ -77,29 +96,35 @@ export class SystemControls {
 
   private metadata(state: NowPlaying, pixels?: image.PixelMap): avSession.AVMetadata {
     const book = state.book!;
+    const track = state.singleTrack ? state.chapter : undefined;
     return {
-      assetId: book.item_id, title: state.chapter?.title || book.title, album: book.title,
+      assetId: track ? book.item_id + '/' + track.chapter_id : book.item_id,
+      title: state.chapter?.title || book.title, album: book.title,
       artist: [book.title, people(book, true) || people(book)].filter((s: string) => s.length > 0).join(' · '),
-      duration: state.duration, mediaImage: pixels
+      duration: track ? track.end_ms - track.start_ms : state.duration, mediaImage: pixels
     };
   }
 
   private async apply(state: NowPlaying): Promise<void> {
+    if (this.closed) return;
     if (!state.book || state.message === '已听完') {
       if (!state.loading) await this.release();
       return;
     }
     if (!this.session && state.playing) await this.activate();
     const session = this.session;
-    if (!session) return;
-    const key = state.book.item_id + '/' + state.book.media_version_id + '/' + state.index;
+    if (!session || this.closed) return;
+    if (!state.playing && !state.loading && this.running) await this.stopTask();
+    const track = state.singleTrack ? state.chapter : undefined;
+    const key = state.book.item_id + '/' + state.book.media_version_id + '/' +
+      (track ? 'track/' + track.chapter_id : state.index);
     if (key !== this.key) {
-      this.key = key;
       await session.setAVMetadata(this.metadata(state));
+      this.key = key;
       const url = state.book.cover?.url;
       if (url) {
         this.art.load(url, true).then(result => {
-          if (result && this.session === session && this.key === key) {
+          if (result && !this.closed && this.session === session && this.key === key) {
             session.setAVMetadata(this.metadata(state, result.pixels)).catch(() => {});
           }
         });
@@ -108,22 +133,28 @@ export class SystemControls {
     await session.setAVPlaybackState({
       state: state.loading ? avSession.PlaybackState.PLAYBACK_STATE_BUFFERING :
         state.playing ? avSession.PlaybackState.PLAYBACK_STATE_PLAY : avSession.PlaybackState.PLAYBACK_STATE_PAUSE,
-      position: { elapsedTime: state.position, updateTime: Date.now() },
+      position: { elapsedTime: Math.max(0, state.position - (track?.start_ms ?? 0)), updateTime: Date.now() },
       speed: state.playing ? state.speed : 0
     });
-    if (state.playing && !this.running && this.launcher &&
+    if (!this.closed && state.playing && !this.running && this.launcher &&
       canIUse('SystemCapability.ResourceSchedule.BackgroundTaskManager.ContinuousTask')) {
-      await backgroundTaskManager.startBackgroundRunning(this.context, ['audioPlayback'], this.launcher);
+      if (deviceInfo.sdkApiVersion >= 15 && !this.listening) {
+        try {
+          backgroundTaskManager.on('continuousTaskCancel', this.cancelled);
+          this.listening = true;
+        } catch {}
+      }
+      const task = await backgroundTaskManager.startBackgroundRunning(this.context, ['audioPlayback'], this.launcher);
+      if (deviceInfo.sdkApiVersion >= 15) this.taskId = task.continuousTaskId;
       this.running = true;
-    } else if (!state.playing && !state.loading && this.running) {
-      await this.stopTask();
     }
   }
 
   private async stopTask(): Promise<void> {
     if (this.running && canIUse('SystemCapability.ResourceSchedule.BackgroundTaskManager.ContinuousTask')) {
-      await backgroundTaskManager.stopBackgroundRunning(this.context).catch(() => {});
+      this.taskId = undefined;
       this.running = false;
+      await backgroundTaskManager.stopBackgroundRunning(this.context).catch(() => {});
     }
   }
 
@@ -140,7 +171,15 @@ export class SystemControls {
   }
 
   async close(): Promise<void> {
+    this.closed = true;
     await this.serial;
     await this.release();
+    if (this.listening && deviceInfo.sdkApiVersion >= 15 &&
+      canIUse('SystemCapability.ResourceSchedule.BackgroundTaskManager.ContinuousTask')) {
+      try {
+        backgroundTaskManager.off('continuousTaskCancel', this.cancelled);
+      } catch {}
+      this.listening = false;
+    }
   }
 }
