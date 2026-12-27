@@ -70,6 +70,8 @@ test('a stale media version never becomes an empty favorite list or permits an a
   await assert.rejects(favorites.toggle(favorites.current.assetId),/专辑音频已变更/)
   assert.ok(requests.every(req=>req.method==='GET'))
   assert.equal(favorites.current.saved,undefined)
+  assert.equal(favorites.current.stale,true)
+  assert.match(favorites.current.issue,/专辑音频已变更/)
 })
 
 test('a favorite write completed after a track switch updates only its own track and the shelf', async () => {

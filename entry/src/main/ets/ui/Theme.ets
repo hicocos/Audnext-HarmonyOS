@@ -14,6 +14,7 @@ interface ActionArgs {
   color: string;
   tap: () => void;
   size?: number;
+  liked?: boolean;
 }
 
 interface LogoArgs {
@@ -226,10 +227,22 @@ struct IconAction {
   @Param extent: number = 24;
   @Event trigger: () => void = () => {};
   @Local pressing: boolean = false;
+  @Param liked: boolean = false;
+  @Local pulse: number = 1;
+
+  @Monitor('liked')
+  accepted(): void {
+    if (!this.liked || !Palette.animateIcons) {
+      this.pulse = 1;
+      return;
+    }
+    this.pulse = 1.23;
+    this.getUIContext().animateTo({ duration: 320, curve: Curve.EaseOut }, () => { this.pulse = 1; });
+  }
 
   build() {
     Button({ type: ButtonType.Circle }) {
-      glyph({ icon: this.symbol, color: this.ink, size: this.extent })
+      glyph({ icon: this.symbol, color: this.ink, size: this.extent * this.pulse })
     }.width(46).height(46).padding(0).backgroundColor(Color.Transparent)
       .scale({ x: this.pressing ? 0.88 : 1, y: this.pressing ? 0.88 : 1 })
       .animation({ duration: Palette.animateIcons ? this.pressing ? 90 : 155 : 0, curve: Curve.EaseOut })
@@ -243,7 +256,7 @@ struct IconAction {
 
 @Builder
 export function action($$: ActionArgs) {
-  IconAction({ symbol: $$.icon, label: $$.label, ink: $$.color, extent: ($$.size ?? 24), trigger: $$.tap })
+  IconAction({ symbol: $$.icon, label: $$.label, ink: $$.color, extent: ($$.size ?? 24), liked: $$.liked ?? false, trigger: $$.tap })
 }
 
 @Builder

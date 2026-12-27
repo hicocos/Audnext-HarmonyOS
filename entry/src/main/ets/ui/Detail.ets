@@ -269,7 +269,7 @@ export struct DetailPage {
         .animation({ duration: r.p.move ? 145 : 0 })
       Row() {
         action({ icon: this.data.favorite($$.book) ? $r('app.media.ic_favorite_filled') : $r('app.media.ic_favorite'),
-          label: this.data.favorite($$.book) ? '取消收藏专辑' : '收藏专辑', color: this.data.favorite($$.book) ? r.p.clear && !r.p.dark ? '#BC274F' : '#FF8CA7' : this.headingInk, tap: () => r.favorite($$.book) })
+          liked: this.data.favorite($$.book), label: this.data.favorite($$.book) ? '取消收藏专辑' : '收藏专辑', color: this.data.favorite($$.book) ? r.p.clear && !r.p.dark ? '#BC274F' : '#FF8CA7' : this.headingInk, tap: () => r.favorite($$.book) })
         action({ icon: $r('app.media.ic_playlist_add'), label: '加入书单', color: this.headingInk, tap: () => this.more($$.book, 'listPicker') })
         action({ icon: $r('app.media.ic_more_horiz'), label: '更多书籍操作', color: this.headingInk, tap: () => this.more($$.book, 'albumMenu') })
       }.height(44).padding({ left: 3, right: 3 }).attributeModifier(new Glass(r.p, 23, r.p.clear ? '' : '#35191E25'))

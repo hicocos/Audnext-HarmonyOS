@@ -1,10 +1,12 @@
-import { Client, safeId } from './Site';
+import { Client, explain, safeId } from './Site';
 import { NowPlaying } from './Player';
 import { BookClock } from './Timeline';
 
 export interface FavoriteState {
   assetId: string;
   saved?: boolean;
+  issue?: string;
+  stale?: boolean;
 }
 
 interface TrackMarks {
@@ -17,6 +19,8 @@ interface Album {
   version: string;
   marks?: Set<string>;
   reading?: Promise<void>;
+  issue?: string;
+  stale?: boolean;
 }
 
 // One instance per account. A chapter can span several tracks, so the
@@ -36,7 +40,9 @@ export class TrackFavorites {
   get current(): FavoriteState | undefined {
     const album = this.album;
     if (!album || !this.track) return undefined;
-    return { assetId: album.item + '/' + album.version + '/' + this.track, saved: album.marks?.has(this.track) };
+    const assetId = album.item + '/' + album.version + '/' + this.track;
+    if (album.issue) return { assetId, issue: album.issue, stale: album.stale };
+    return { assetId, saved: album.marks?.has(this.track) };
   }
 
   follow(state: NowPlaying, clock: BookClock | undefined, enabled: boolean, refresh: boolean = false): void {
@@ -56,7 +62,15 @@ export class TrackFavorites {
 
   private read(album: Album): Promise<void> {
     if (!album.reading) {
-      album.reading = this.fetch(album).finally(() => { album.reading = undefined; });
+      album.issue = undefined;
+      album.stale = false;
+      album.reading = this.fetch(album).catch((error: Error) => {
+        if (album === this.album && !this.closed) {
+          album.issue = explain(error);
+          this.onChange?.(false);
+        }
+        throw error;
+      }).finally(() => { album.reading = undefined; });
     }
     return album.reading;
   }
@@ -64,7 +78,9 @@ export class TrackFavorites {
   private async fetch(album: Album): Promise<void> {
     const marks = await this.client.get<TrackMarks>('me/track-favorites/' + safeId(album.item));
     if (album !== this.album) return;
-    if (marks.media_version_id !== album.version || !Array.isArray(marks.track_ids)) {
+    if (!marks?.media_version_id || !Array.isArray(marks.track_ids)) throw new Error('音频收藏信息不完整，请重新读取');
+    if (marks.media_version_id !== album.version) {
+      album.stale = true;
       throw new Error('专辑音频已变更，请重新打开后再收藏');
     }
     album.marks = new Set(marks.track_ids);

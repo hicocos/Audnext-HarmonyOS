@@ -880,7 +880,8 @@ export class Reader {
 
   private publishAudio(): void {
     const favorite = this.favorites?.current;
-    if (favorite?.assetId !== this.trackFavorite?.assetId || favorite?.saved !== this.trackFavorite?.saved) {
+    if (favorite?.assetId !== this.trackFavorite?.assetId || favorite?.saved !== this.trackFavorite?.saved ||
+      favorite?.issue !== this.trackFavorite?.issue || favorite?.stale !== this.trackFavorite?.stale) {
       this.trackFavorite = favorite;
     }
     this.controls?.update(this.audio, favorite);
@@ -926,6 +927,16 @@ export class Reader {
       return;
     }
     const favorites = this.favorites;
+    // On the screen a failed read becomes a refresh button. The AVSession
+    // toggle command still waits for an in-flight read of its exact asset.
+    if (!assetId && this.trackFavorite?.issue) {
+      if (this.trackFavorite.stale) this.message('音频版本已更新，请从专辑页重新播放');
+      else {
+        this.message(this.trackFavorite.issue);
+        this.followTrack(true);
+      }
+      return;
+    }
     const id = assetId ?? this.trackFavorite?.assetId;
     if (!favorites || !id || this.closing) return;
     try {

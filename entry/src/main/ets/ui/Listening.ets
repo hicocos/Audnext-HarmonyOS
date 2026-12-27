@@ -185,6 +185,26 @@ export struct ListeningPage {
   }
 
   @Builder
+  heart() {
+    Stack() {
+      if (!r.connected) {
+        action({ icon: $r('app.media.ic_favorite'), label: '联网后可以收藏音频', color: r.pp.muted,
+          tap: () => r.toggleTrack() })
+      } else if (r.trackFavorite?.issue) {
+        action({ icon: r.trackFavorite.stale ? $r('app.media.ic_favorite') : $r('app.media.ic_refresh'),
+          label: r.trackFavorite.stale ? '音频版本已更新' : '重新读取音频收藏', color: r.pp.muted,
+          tap: () => r.toggleTrack() })
+      } else if (r.trackFavorite?.saved === undefined) {
+        LoadingProgress().width(20).height(20).color(r.pp.muted).accessibilityText('正在读取音频收藏')
+      } else {
+        action({ icon: r.trackFavorite.saved ? $r('app.media.ic_favorite_filled') : $r('app.media.ic_favorite'),
+          liked: r.trackFavorite.saved, label: r.trackFavorite.saved ? '取消收藏音频' : '收藏音频',
+          color: r.trackFavorite.saved ? r.pp.primary : r.pp.ink, tap: () => r.toggleTrack() })
+      }
+    }.width(48).height(48).attributeModifier(new Glass(r.pp, 24))
+  }
+
+  @Builder
   header() {
     Row() {
       Stack() {
@@ -203,12 +223,8 @@ export struct ListeningPage {
       }.layoutWeight(1).padding({ top: 6, bottom: 6, left: 6, right: 6 }).onClick(() => {
         if (this.state.book) r.go('detail', this.state.book.item_id);
       })
-      if (r.profile?.site.track_favorites && this.state.book) {
-        Stack() {
-          action({ icon: r.trackFavorite?.saved ? $r('app.media.ic_favorite_filled') :
-            $r('app.media.ic_favorite'), label: r.trackFavorite?.saved ? '取消收藏当前单集' : '收藏当前单集',
-            color: r.pp.primary, tap: () => r.toggleTrack() })
-        }.width(48).height(48).attributeModifier(new Glass(r.pp, 24))
+      if (r.profile?.site.track_favorites && this.state.book && this.state.chapter && !r.player?.selecting) {
+        this.heart()
       } else { Row().width(48) }
     }.width('100%').height(60).padding({ left: 16, right: 16 })
       .gesture(PanGesture({ direction: PanDirection.Down, distance: 16 }).onActionEnd(() => r.back()))
