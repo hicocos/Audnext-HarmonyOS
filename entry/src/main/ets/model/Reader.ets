@@ -92,6 +92,7 @@ export class Reader {
   @Trace toast: string = '';
   @Trace loginError: string = '';
   @Trace loginOrigin: string = '';
+  loginCA?: string;
   @Trace loginName: string = '';
   @Trace localAddress: string = '';
   @Trace localCandidate: string = '';
@@ -185,7 +186,7 @@ export class Reader {
       const active = this.db.read<string>(DEVICE, 'settings', 'active');
       const profile = this.profiles.find((v: Profile) => ownerKey(v) === active);
       if (profile) {
-        const api = await this.publicSite(profile.origin).restore(profile);
+        const api = await this.publicSite(profile.origin, profile.localCA).restore(profile);
         if (id !== this.lifecycle) return;
         if (api) this.attach(api, profile);
         else this.preselect(profile);
@@ -461,7 +462,8 @@ export class Reader {
     }
   }
 
-  publicSite(origin: string): PublicSite {
+  publicSite(origin: string, ca?: string): PublicSite {
+    if (ca) return new PublicSite(origin, new HarmonyTransport(origin, ca), this.vault);
     if (localHttp(origin)) this.enableLocal();
     return new PublicSite(origin, this.network, this.vault);
   }
@@ -582,7 +584,7 @@ export class Reader {
   }
 
   async login(site: Site, origin: string, name: string, password: string, code?: string,
-    proof?: CaptchaProof, replace: boolean = false): Promise<void> {
+    proof?: CaptchaProof, replace: boolean = false, ca?: string): Promise<void> {
     if (!this.db) throw new Error('本机存储尚未就绪');
     if (this.busy || this.closing || this.client) throw new Error('正在切换账号，请稍后重试');
     const saved = this.db.read<string>(DEVICE, 'devices', this.deviceKey(origin, name));
@@ -590,9 +592,10 @@ export class Reader {
     this.busy = true;
     let api: Client | undefined;
     try {
-      api = await this.publicSite(origin).login(name, password, replace ? undefined : saved, code, proof);
+      api = await this.publicSite(origin, ca).login(name, password, replace ? undefined : saved, code, proof);
       if (lifecycle !== this.lifecycle) throw new Error('请重新登录');
       const profile = await api.profile(site);
+      if (ca) profile.localCA = ca;
       if (lifecycle !== this.lifecycle || this.closing || this.client) throw new Error('账号已切换，请重新登录');
       this.db.removeBox(api.owner, 'homePreview');
       this.attach(api, profile);
@@ -611,6 +614,7 @@ export class Reader {
     this.client = client;
     this.readPrefs();
     this.loginOrigin = '';
+    this.loginCA = undefined;
     this.loginName = '';
     this.loginError = '';
     this.resetNavigation();
@@ -841,6 +845,7 @@ export class Reader {
 
   preselect(profile: Profile): void {
     this.loginOrigin = profile.origin;
+    this.loginCA = profile.localCA;
     this.loginName = profile.account.username;
     this.loginKey++;
   }
@@ -851,7 +856,7 @@ export class Reader {
     const lifecycle = this.lifecycle;
     this.busy = true;
     try {
-      const site = this.publicSite(profile.origin);
+      const site = this.publicSite(profile.origin, profile.localCA);
       const api = await site.restore(profile);
       if (this.closing || lifecycle !== this.lifecycle) return;
       if (this.client) await this.leave(false);
@@ -872,6 +877,12 @@ export class Reader {
       await this.vault.remove(key);
       this.db?.remove(DEVICE, 'profiles', key);
       this.db?.removeBox(key, 'homePreview');
+      if (!this.client && this.loginOrigin === profile.origin && this.loginName === profile.account.username) {
+        this.loginOrigin = '';
+        this.loginCA = undefined;
+        this.loginName = '';
+        this.loginKey++;
+      }
       this.readProfiles();
       if (localHttp(profile.origin) && !this.profiles.some((p: Profile) => p.origin === profile.origin)) {
         this.enableLocal().access.revoke(profile.origin);
@@ -895,7 +906,7 @@ export class Reader {
     if (this.profile) {
       const prior = this.profile;
       this.profile = { origin: prior.origin, userId: prior.userId, deviceId: prior.deviceId,
-        account: prior.account, updated: prior.updated, site: current };
+        localCA: prior.localCA, account: prior.account, updated: prior.updated, site: current };
       this.books?.updateProfile(this.profile);
       if (prior.site.track_favorites !== current.track_favorites) this.followTrack();
     }
@@ -906,6 +917,7 @@ export class Reader {
     }
     const profile = await client.profile(current);
     if (this.client !== client || this.closing || this.identityRead !== id) return;
+    if (this.profile?.localCA) profile.localCA = this.profile.localCA;
     this.profile = profile;
     this.books?.updateProfile(profile);
     this.remember(profile);
@@ -998,6 +1010,7 @@ export class Reader {
       this.waiting = '';
       this.rememberSleep = true;
       this.loginOrigin = '';
+      this.loginCA = undefined;
       this.loginName = '';
       this.loginError = '';
       this.pending = 0;
@@ -1192,6 +1205,7 @@ export class Reader {
     if (this.client) await this.leave(false);
     this.incoming = link;
     this.loginOrigin = link.origin;
+    this.loginCA = undefined;
     this.loginName = '';
     this.loginKey++;
   }

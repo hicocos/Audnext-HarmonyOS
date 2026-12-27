@@ -1,3 +1,4 @@
+import { EmailCode } from './EmailCode';
 import { Email, exportId, ExportStatus, passwordChange, SecurityEvent, TelegramAccount, validateExport } from '../core/Account';
 import { explain, safeId } from '../core/Site';
 import { stamp } from '../core/History';
@@ -246,6 +247,7 @@ export struct EmailPage {
           this.cooldown();
         }
       }
+      if (task === 'send' || task === 'resend' || task === 'remove') this.code = '';
       this.state = await client.get<Email>(path);
       if (task && client === r.client) r.message(task === 'send' || task === 'resend' ? '验证码已发送' :
         task === 'verify' ? '邮箱验证成功' : '已更新邮箱设置');
@@ -276,9 +278,10 @@ export struct EmailPage {
                 section({ title: '验证邮箱' })
                 Column({ space: 12 }) {
                   caption({ text: this.state.pending_email, color: r.p.ink })
-                  TextInput({ text: this.code, placeholder: '6 位邮箱验证码' }).height(50).fontColor(r.p.ink)
-                    .placeholderColor(r.p.muted).backgroundColor(r.p.light).type(InputType.Number).maxLength(6)
-                    .enableAutoFill(false).onChange((v: string) => { this.code = v; })
+                  EmailCode({ value: this.code, editable: !this.busy, change: (v: string) => {
+                    this.code = v;
+                    this.issue = '';
+                  } })
                   Row() {
                     Button('验证').backgroundColor(r.p.primary).fontColor(r.p.onPrimary).height(46)
                       .enabled(!this.busy && /^\d{6}$/.test(this.code)).onClick(() => this.update('verify'))

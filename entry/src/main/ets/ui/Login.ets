@@ -1,3 +1,6 @@
+import { importCertificate } from '../platform/Certificates';
+import { CertificateError } from '../platform/Network';
+import { EmailCode } from './EmailCode';
 import { Profile, Site, ownerKey } from '../core/Models';
 import { ApiError, CaptchaProof, explain, originOf, PublicSite } from '../core/Site';
 import { AccountForm, submitAccount } from '../core/Verification';
@@ -19,6 +22,8 @@ interface FieldArgs {
 @ComponentV2
 export struct Login {
   @Local address: string = r.loginOrigin;
+  @Local ca: string = r.loginCA ?? '';
+  @Local showCA: boolean = false;
   @Local name: string = r.loginName;
   @Local password: string = '';
   @Local code: string = '';
@@ -33,6 +38,7 @@ export struct Login {
   @Local captcha: string = '';
   @Local mode: string = 'login';
   @Local form: AccountForm = new AccountForm();
+  @Local emailCode: string = '';
   @Local cooldown: number = 0;
   private target?: PublicSite;
   private timer: number = -1;
@@ -83,6 +89,9 @@ export struct Login {
     this.password = '';
     this.reveal = false;
     this.form = new AccountForm();
+    this.emailCode = '';
+    this.cooldown = 0;
+    clearInterval(this.timer);
     this.code = '';
     this.binding = false;
     this.replace = false;
@@ -96,6 +105,34 @@ export struct Login {
     this.target = undefined;
   }
 
+  private addressChanged(value: string): void {
+    if (value !== this.address) {
+      this.ca = '';
+      this.showCA = false;
+      this.address = value;
+    }
+  }
+
+  private async certificate(): Promise<void> {
+    const context = r.context;
+    if (this.working || !context) return;
+    this.working = true;
+    try {
+      const origin = originOf(this.address);
+      if (localHttp(origin)) return;
+      const pem = await importCertificate(context);
+      if (pem && this.address && originOf(this.address) === origin && r.context === context) {
+        this.ca = pem;
+        this.error = '';
+      }
+    } catch (e) {
+      const error = e as Error;
+      if (!error.message?.toLowerCase().includes('cancel')) this.error = explain(error);
+    } finally {
+      this.working = false;
+    }
+  }
+
   private async connect(): Promise<void> {
     if (this.working) return;
     this.working = true;
@@ -105,7 +142,7 @@ export struct Login {
       const address = originOf(this.address);
       this.getUIContext().getFocusController().clearFocus();
       if (r.askLocal(address, () => this.connect())) return;
-      const target = r.publicSite(address);
+      const target = r.publicSite(address, this.ca || undefined);
       const site = await target.site();
       this.connectedOn = r.localCandidate;
       this.address = address;
@@ -113,6 +150,7 @@ export struct Login {
       this.site = site;
     } catch (e) {
       this.error = explain(e as Error);
+      if (e instanceof CertificateError) this.showCA = true;
       if (!this.address.trim()) this.getUIContext().getFocusController().requestFocus('origin');
     } finally {
       this.working = false;
@@ -133,13 +171,15 @@ export struct Login {
     try {
       if (mode === 'login') {
         await r.login(this.site, this.address, this.name, this.password, this.binding ? this.code : undefined,
-          proof, this.replace);
+          proof, this.replace, this.ca || undefined);
         this.password = '';
       } else {
         this.form.name = this.name;
+        this.form.emailCode = this.emailCode;
         this.form.password = this.password;
         await submitAccount(this.target, this.site, mode, this.form, proof);
         if (mode === 'registration_code') {
+          this.emailCode = '';
           r.message('验证码已发送，请检查邮箱');
           this.cooldown = 60;
           clearInterval(this.timer);
@@ -185,9 +225,29 @@ export struct Login {
     return !this.working && (!this.site || (!!this.name.trim() && this.password.length > 0));
   }
 
+  private replaceDevice(): void {
+    if (this.replace) {
+      this.replace = false;
+      return;
+    }
+    this.getUIContext().showAlertDialog({
+      title: '登记为新设备', message: '将占用一个新设备名额，旧设备的本机记录不会转移。',
+      primaryButton: { value: '取消', action: () => {} },
+      secondaryButton: { value: '使用新设备', action: () => {
+        this.replace = true;
+        this.error = '';
+      } }
+    });
+  }
+
+  @Computed
+  get knownAccount(): boolean {
+    return r.profiles.some((p: Profile) => p.origin === this.address && p.account.username === this.name.trim());
+  }
+
   private async scan(): Promise<void> {
     try {
-      this.address = await r.scan();
+      this.addressChanged(await r.scan());
       this.error = '';
     } catch (e) {
       if ((e as Error).message?.includes('cancel')) return;
@@ -277,9 +337,11 @@ export struct Login {
             update: (v: string) => { this.form.telegram = v; }, kind: 'text', limit: 32 })
         }
         if (this.site?.registration_email_required) {
-          this.field({ label: '邮箱', value: this.form.email, icon: $r('app.media.ic_mail'), update: (v: string) => { this.form.email = v; }, kind: 'email' })
-          this.field({ label: '邮箱验证码', value: this.form.emailCode, icon: $r('app.media.ic_verified_user'),
-            update: (v: string) => { this.form.emailCode = v; }, kind: 'text', limit: 6 })
+          this.field({ label: '邮箱', value: this.form.email, icon: $r('app.media.ic_mail'), update: (v: string) => { this.form.email = v; this.emailCode = ''; }, kind: 'email' })
+          EmailCode({ value: this.emailCode, editable: !this.working, change: (value: string) => {
+            this.emailCode = value;
+            this.error = '';
+          } })
           this.link(this.cooldown ? this.cooldown + ' 秒后重新发送' : '发送验证码', () => {
             if (!this.cooldown) this.send('registration_code');
           })
@@ -301,11 +363,8 @@ export struct Login {
         this.link('已在别处绑定，返回普通登录', () => { this.binding = false; this.code = ''; this.error = ''; })
       }
     }.width('100%').margin({ top: 10 })
-    if (this.conflict || this.replace) {
-      this.link(this.replace ? '将登记为新设备，点此取消' : '登记为新设备', () => {
-        this.replace = !this.replace;
-        this.error = '';
-      })
+    if (this.mode === 'login' && (this.conflict || this.replace || this.knownAccount)) {
+      this.link(this.replace ? '将登记为新设备，点此取消' : '原设备已撤销？', () => this.replaceDevice())
     }
   }
 
@@ -386,7 +445,23 @@ export struct Login {
             this.account()
           } else {
             this.field({ label: '站点地址', value: this.address, icon: $r('app.media.ic_language'),
-              update: (value: string) => { this.address = value; }, kind: 'origin', limit: 768 })
+              update: (value: string) => this.addressChanged(value), kind: 'origin', limit: 768 })
+            if ((this.showCA || this.ca) && !localHttp(this.address)) {
+              Row() {
+                glyph({ icon: this.ca ? $r('app.media.ic_verified_user') : $r('app.media.ic_shield'),
+                  color: r.p.primary, size: 17 })
+                this.link(this.ca ? '已载入站点 CA' : '私有站点 CA（可选）', () => this.certificate())
+                if (this.ca) {
+                  action({ icon: $r('app.media.ic_close'), label: '移除 CA', color: r.p.muted, size: 19, tap: () => {
+                    if (this.working) return;
+                    this.ca = '';
+                    this.showCA = true;
+                    this.error = '';
+                  } })
+                }
+              }.width('100%').margin({ top: 7 })
+              caption({ text: '只导入站点管理员提供的可信证书，证书仅用于此 HTTPS 地址。', color: r.p.muted, size: 13 })
+            }
           }
           if (this.error || r.loginError) {
             Text(this.error || r.loginError).fontSize(14).fontColor(r.p.danger).width('100%').margin({ top: 14 })

@@ -28,6 +28,7 @@ export struct AccountsPage {
       Row({ space: 10 }) {
         Column({ space: 5 }) {
           if (localHttp(value.origin)) { unencrypted() }
+          if (value.localCA) { caption({ text: '私有站点 CA', color: r.p.primary, size: 12 }) }
           Text(value.site.name).fontSize(17).fontWeight(700).fontColor(r.p.ink)
           caption({ text: value.origin, color: r.p.muted })
         }.alignItems(HorizontalAlign.Start).layoutWeight(1)

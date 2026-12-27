@@ -75,3 +75,28 @@ export async function submitAccount(api: PublicSite, site: Site, mode: string, f
   };
   await api.submit<object>(mail ? 'auth/registration-code' : reset ? 'auth/recover' : 'auth/join', JSON.stringify(body));
 }
+
+// Normalise before truncating, including input from full-width IMEs.
+export function emailDigits(text: string): string {
+  const zero = [48, 0xff10, 0x660, 0x6f0, 0x966, 0x9e6, 0xe50];
+  let code = '';
+  for (let i = 0; i < Math.min(text.length, 4096) && code.length < 6; i++) {
+    const value = text.charCodeAt(i);
+    for (const first of zero) {
+      if (value >= first && value < first + 10) {
+        code += String(value - first);
+        break;
+      }
+    }
+  }
+  return code;
+}
+
+export function pasteEmailCode(value: string, start: number, end: number, text: string): string {
+  const incoming = emailDigits(text);
+  if (incoming.length === 6) return incoming;
+  if (!incoming) return value;
+  const left = value.slice(0, Math.min(start, end));
+  const right = value.slice(Math.max(start, end));
+  return left + incoming.slice(0, Math.max(0, 6 - left.length - right.length)) + right;
+}

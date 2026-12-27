@@ -3,7 +3,7 @@ import { asset } from '@kit.AssetStoreKit';
 import { cryptoFramework } from '@kit.CryptoArchitectureKit';
 import { util } from '@kit.ArkTS';
 import { BusinessError } from '@kit.BasicServicesKit';
-import { NetworkError, RequestSpec, ResponseData, Tokens, Transport, Vault } from '../core/Site';
+import { NetworkError, originOf, RequestSpec, ResponseData, Tokens, Transport, Vault } from '../core/Site';
 
 export function utf8(text: string): Uint8Array {
   return new util.TextEncoder().encodeInto(text);
@@ -72,7 +72,26 @@ export class SystemVault implements Vault {
   }
 }
 
+export class CertificateError extends Error {
+  constructor() {
+    super('无法建立安全连接，请检查 HTTPS 地址、证书和系统时间');
+  }
+}
+
 export class HarmonyTransport implements Transport {
+  private trustedOrigin = '';
+  private validation: rcp.SecurityConfiguration = { remoteValidation: 'system' };
+
+  constructor(origin?: string, ca?: string) {
+    if (ca) {
+      if (!origin || !origin.startsWith('https://') || originOf(origin) !== origin) {
+        throw new Error('私有证书只能用于已选择的 HTTPS 站点');
+      }
+      this.trustedOrigin = origin;
+      this.validation = { remoteValidation: { content: ca } };
+    }
+  }
+
   local?: (spec: RequestSpec) => Promise<ResponseData>;
 
   decode(data: ArrayBuffer): string {
@@ -80,6 +99,9 @@ export class HarmonyTransport implements Transport {
   }
 
   async send(spec: RequestSpec): Promise<ResponseData> {
+    if (this.trustedOrigin && !spec.url.startsWith(this.trustedOrigin + '/api/v1/')) {
+      throw new Error('站点证书不能跨站点使用');
+    }
     if (spec.url.startsWith('http://')) {
       if (!this.local) throw new NetworkError('请先确认局域网连接');
       return this.local(spec);
@@ -90,7 +112,7 @@ export class HarmonyTransport implements Transport {
     const request = new rcp.Request(spec.url, spec.method, spec.headers, spec.body);
     request.configuration = {
       transfer: { autoRedirect: false, timeout: { connectMs: 10000, transferMs: spec.progress ? 180000 : 45000, inactivityMs: 20000 } },
-      security: { remoteValidation: 'system' }
+      security: this.validation
     };
     const chunks: ArrayBuffer[] = [];
     let size = 0;
@@ -131,7 +153,7 @@ export class HarmonyTransport implements Transport {
       if (size > spec.maxBytes) throw new Error('站点返回的数据过大');
       const code = (e as BusinessError).code;
       if ([1007900035, 1007900051, 1007900060, 1007900077, 2300035, 2300060].includes(code)) {
-        throw new Error('无法建立安全连接，请检查 HTTPS 地址、证书和系统时间');
+        throw new CertificateError();
       }
       if ([1007900028, 2300028].includes(code)) throw new NetworkError('连接超时，请检查网络后重试');
       throw new NetworkError();

@@ -74,3 +74,16 @@ test('RCP interruption, certificate error and timeout are distinguished', async 
   await assert.rejects(timeout,e=>e instanceof NetworkError && e.message.includes('超时'))
   assert.ok(requests.every(x=>x.session.closed))
 })
+
+test('a reader-selected CA is scoped to one HTTPS API and cannot reach a different port or release host', async () => {
+  const {network, requests} = bindings({send:async()=>response({name:'私有站点'})})
+  const ca = 'test-public-ca'
+  const site = new network.HarmonyTransport(origin,ca)
+  const spec = {url: origin+'/api/v1/site',method:'GET',headers:{},maxBytes:8192}
+  await site.send(spec)
+  assert.deepEqual(requests[0].request.configuration.security.remoteValidation,{content:ca})
+  for (const url of [origin+'.invalid/api/v1/site',origin+':9443/api/v1/site','https://api.github.com/repos/x',
+    'http://192.168.0.1/api/v1/site']) await assert.rejects(site.send({...spec,url}),/跨站点/)
+  assert.equal(requests.length,1)
+  assert.throws(()=>new network.HarmonyTransport('http://192.168.0.1',ca),/HTTPS/)
+})

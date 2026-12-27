@@ -33,3 +33,11 @@ test('renewal rounds the discounted cost up and password length counts Unicode c
   assert.throws(()=>passwordChange('old','🔑'.repeat(6),'🔑'.repeat(6)))
   assert.throws(()=>passwordChange('old','a'.repeat(12),'b'.repeat(12)))
 })
+
+test('six-cell email input normalises pasted digits and replaces a partial code', () => {
+  const {emailDigits,pasteEmailCode} = require('../.cache/tests/Verification')
+  assert.equal(emailDigits('验证码 １２３ ٤٥٦！'), '123456')
+  assert.equal(pasteEmailCode('12',2,2,'１２３-４５６'),'123456')
+  assert.equal(pasteEmailCode('012345',1,3,'９８'),'098345')
+  assert.equal(pasteEmailCode('012345',2,2,'9'),'012345')
+})

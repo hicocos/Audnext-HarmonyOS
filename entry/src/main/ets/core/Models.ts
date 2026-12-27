@@ -72,6 +72,7 @@ export function ownerKey(id: Identity): string {
 }
 
 export interface Profile extends Identity {
+  localCA?: string;
   site: Site;
   account: Account;
   updated: number;
