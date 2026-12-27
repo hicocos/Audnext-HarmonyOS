@@ -67,6 +67,7 @@ test('in-flight recent pages do not resurrect a book just hidden by the reader',
 
 const { Reader } = arkts('model/Reader', {
   ...platform, './Books': { Books },
+  '@kit.BasicServicesKit': { deviceInfo: { sdkApiVersion: 18 } },
   '../ui/Theme': { Palette: class {}, Preferences: class { speed = 1 } },
   '../platform/Loopback': { Loopback: class { destroy() {} } },
   '../platform/Artwork': {}, '../platform/HarmonyOutput': {}, '../platform/SystemControls': {},
@@ -257,4 +258,70 @@ test('system back lets the active editor confirm discarded changes before leavin
   assert.equal(r.routes.length, 1)
   assert.ok(r.back())
   assert.equal(r.routes.length, 0)
+})
+
+test('automatic update checks are opt-in, throttled across launches and bypassed by manual checks', async () => {
+  const db = new MemoryStore()
+  const api = fixture(() => response({tag_name:'0.1.0', prerelease:false, draft:false}))
+  const launch = () => {
+    const r = new Reader()
+    r.db = db
+    r.network = api.net
+    r.readPrefs()
+    return r
+  }
+  const r = launch()
+  await r.check(true)
+  assert.equal(api.requests.length, 0)
+  db.write('@device', 'settings', 'appearance', {updates:true})
+  r.readPrefs()
+  await r.check(true)
+  assert.equal(r.release, '0.1.0')
+  assert.equal(r.panel, 'newRelease')
+  assert.ok(r.back())
+  assert.equal(r.panel, '')
+  const again = launch()
+  await again.check(true)
+  assert.equal(again.release, '0.1.0')
+  assert.equal(again.panel, '')
+  assert.equal(api.requests.length, 1)
+  await again.check()
+  assert.equal(api.requests.length, 2)
+  assert.equal(again.updateStatus, '可更新至 0.1.0')
+  assert.equal(again.panel, '')
+})
+
+test('automatic checks cannot cover open panels, prompt in the background or outlive the ability', async () => {
+  for (const action of ['panel', 'background', 'disabled', 'shutdown']) {
+    const result = deferred()
+    const r = new Reader()
+    r.db = new MemoryStore()
+    r.network = fixture(() => result.promise).net
+    r.prefs.updates = true
+    const pending = r.check(true)
+    if (action === 'panel') r.panel = 'mark'
+    if (action === 'background') r.background()
+    if (action === 'disabled') r.prefs.updates = false
+    if (action === 'shutdown') await r.shutdown()
+    result.resolve(response({tag_name:'0.1.0', prerelease:false, draft:false}))
+    await pending
+    assert.equal(r.panel, action === 'panel' ? 'mark' : '')
+    assert.equal(r.release, ['shutdown', 'disabled'].includes(action) ? '' : '0.1.0')
+    assert.equal(r.checking, false)
+  }
+})
+
+test('failed automatic checks count toward the cooldown but the reader can retry manually', async () => {
+  const r = new Reader()
+  r.db = new MemoryStore()
+  r.prefs.updates = true
+  const api = fixture(() => response({}, 403))
+  r.network = api.net
+  await r.check(true)
+  await r.check(true)
+  assert.equal(api.requests.length, 1)
+  assert.equal(r.panel, '')
+  assert.match(r.updateStatus, /检查失败/)
+  await r.check()
+  assert.equal(api.requests.length, 2)
 })

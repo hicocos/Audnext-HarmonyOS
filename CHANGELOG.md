@@ -26,4 +26,5 @@ Audnext 原生鸿蒙客户端的首个公开版本。适用于 HarmonyOS NEXT �
 ### 界面与分发
 
 - 参考 [Android 0.0.32](https://github.com/hicocos/Audnext-App/releases/tag/0.0.32)，保留云朵标志、潮汐背景、液态玻璃和经典主题。适配深色模式、窄屏、横屏及宽屏侧边播放器。
+- 可在「关于 Audnext」检查更新。开启自动检查后，启动或回到前台时每 6 小时最多检查一次。可选择「稍后」暂停同一版本的弹窗提醒 24 小时。
 - [GitHub 发行页](https://github.com/hicocos/Audnext-HarmonyOS/releases/tag/0.0.1)提供源码、未签名的 Release HAP 和 SHA-256。安装前需[本地签名](docs/build.md)。未完成[七项真机验收](docs/device-checklist.md)，请先用测试账号验证目标设备。

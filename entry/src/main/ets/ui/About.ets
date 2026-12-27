@@ -66,7 +66,7 @@ export struct AboutPage {
           }.width('100%').attributeModifier(new Glass(r.p, 22))
           Column() {
             switchRow({ title: '启动时检查更新', checked: r.prefs.updates, toggle: (v: boolean) =>
-              r.settings(p => { p.updates = v; }), note: '从 GitHub 读取公开版本信息' })
+              r.settings(p => { p.updates = v; }), note: '启动或回到前台时从 GitHub 检查，每 6 小时最多一次' })
           }.width('100%').padding({ left: 12, right: 12, top: 5, bottom: 5 }).attributeModifier(new Glass(r.p, 22))
           if (r.profile?.site.help || r.profile?.site.contact) {
             Column() {
@@ -88,7 +88,21 @@ export struct AboutPage {
 
 @Builder
 export function aboutDialog() {
-  if (r.panel === 'help') {
+  if (r.panel === 'newRelease' && r.release) {
+    ReaderSheet({ title: '发现新版本 ' + r.release, dismiss: () => r.later() }) {
+      Text('当前版本 ' + VERSION + '。可在 GitHub 查看更新内容、发行文件和安装说明。')
+        .width('100%').lineHeight(23).fontSize(15).fontColor(r.p.muted)
+      Row({ space: 12 }) {
+        Button('稍后').layoutWeight(1).height(46).backgroundColor(r.p.light).fontColor(r.p.ink)
+          .onClick(() => r.later())
+        Button('查看更新').layoutWeight(1).height(46).backgroundColor(r.p.primary).fontColor(r.p.onPrimary)
+          .onClick(() => {
+            r.later();
+            visit(PROJECT + '/releases/latest');
+          })
+      }.width('100%').margin({ top: 20 })
+    }
+  } else if (r.panel === 'help') {
     ReaderSheet({ title: '使用帮助' }) {
       topic('连接站点', '输入管理员提供的 HTTPS 站点地址，或扫描只含站点地址的二维码。通过站点检查后，使用已有账号登录。')
       topic('继续收听', '轻点底部中间的封面可续播。长按或上滑只打开播放器。点章节名称打开目录，拖动进度条可定位到本章中的任意位置。')

@@ -7,7 +7,7 @@ import { offlineTitles } from '../core/Orders';
 import { canDownload, DownloadGrant, permitted } from '../core/Library';
 import { Cancellation } from '../core/Cancel';
 import { AudioFiles, networkType } from '../platform/Storage';
-import { checkRelease } from '../core/Release';
+import { cachedRelease, canRemind, checkDue, checkRelease, snooze, UpdateSchedule } from '../core/Release';
 import { common, ConfigurationConstant } from '@kit.AbilityKit';
 import { deviceInfo } from '@kit.BasicServicesKit';
 import { display, window } from '@kit.ArkUI';
@@ -95,6 +95,7 @@ export class Reader {
   @Trace checking: boolean = false;
   @Trace updateStatus: string = '';
   @Trace release: string = '';
+  private updates: UpdateSchedule = {};
   @Trace editingBook?: Book;
   @Trace selectedTrack: string = '';
   @Trace editingMark?: Bookmark;
@@ -166,19 +167,60 @@ export class Reader {
     this.appearance();
     clearInterval(this.timer);
     this.timer = setInterval(() => this.pulse(), 1000);
-    if (this.prefs.updates) this.check();
+    this.check(true);
   }
 
-  async check(): Promise<void> {
-    if (this.checking) return;
+  private saveUpdates(): void {
+    try {
+      this.db?.write(DEVICE, 'settings', 'updates', this.updates);
+    } catch {
+      this.message('未能保存更新提醒设置');
+    }
+  }
+
+  private remind(): void {
+    if (!this.visible || !this.prefs.updates || this.busy || this.panel || this.incoming ||
+      this.expanded || this.routes.length || !canRemind(this.updates, this.release, Date.now())) return;
+    this.panel = 'newRelease';
+  }
+
+  later(): void {
+    if (this.panel !== 'newRelease') return;
+    this.panel = '';
+    snooze(this.updates, this.release, Date.now());
+    this.saveUpdates();
+  }
+
+  async check(automatic: boolean = false): Promise<void> {
+    if (this.checking || (automatic && (!this.prefs.updates || !this.visible || !this.db))) return;
+    const lifecycle = this.lifecycle;
+    if (automatic) {
+      if (!checkDue(this.updates, Date.now())) {
+        this.release = cachedRelease(this.updates, Date.now());
+        if (this.release) this.updateStatus = '可更新至 ' + this.release;
+        this.remind();
+        return;
+      }
+      if (networkType() === 'offline') return;
+      this.updates.attemptedAt = Date.now();
+      this.saveUpdates();
+    }
     this.checking = true;
     try {
-      this.release = await checkRelease(this.network);
+      const version = await checkRelease(this.network);
+      if (this.lifecycle !== lifecycle || (automatic && !this.prefs.updates)) return;
+      this.release = version;
+      this.updates.available = version;
+      this.updates.checkedAt = Date.now();
+      this.saveUpdates();
       this.updateStatus = this.release ? '可更新至 ' + this.release : '已是最新';
+      if (automatic) this.remind();
     } catch {
+      if (this.lifecycle !== lifecycle || (automatic && !this.prefs.updates)) return;
+      this.release = '';
       this.updateStatus = '检查失败，请稍后重试';
     } finally {
-      this.checking = false;
+      if (this.lifecycle === lifecycle) this.checking = false;
     }
   }
 
@@ -226,6 +268,9 @@ export class Reader {
   private readPrefs(): void {
     const stored = this.db?.read<Preferences>(DEVICE, 'settings', 'appearance');
     this.prefs = stored ?? new Preferences();
+    this.updates = this.db?.read<UpdateSchedule>(DEVICE, 'settings', 'updates') ?? {};
+    this.release = cachedRelease(this.updates, Date.now());
+    this.updateStatus = this.release ? '可更新至 ' + this.release : '';
     this.prefs.rewind ??= 0;
     this.prefs.fade ??= 0;
     this.prefs.lastTimer ??= 30;
@@ -698,6 +743,7 @@ export class Reader {
 
   background(): void {
     this.foreground = false;
+    if (this.panel === 'newRelease') this.panel = '';
     this.sync?.flush().catch(() => {});
   }
 
@@ -706,6 +752,7 @@ export class Reader {
     this.foreground = true;
     this.connected = networkType() !== 'offline';
     this.lastNetworkCheck = Date.now();
+    this.check(true);
     this.refreshConnection();
     this.pulse();
   }
@@ -746,6 +793,7 @@ export class Reader {
   shutdown(): Promise<void> {
     if (this.destroying) return this.destroying;
     this.lifecycle++;
+    this.checking = false;
     clearInterval(this.timer);
     clearTimeout(this.notice);
     this.foreground = false;
@@ -853,6 +901,7 @@ export class Reader {
     if (this.busy || this.closing) return true;
     if (this.panel) {
       if (this.sheetBack?.()) return true;
+      if (this.panel === 'newRelease') this.later();
       if (this.panel === 'sharedSite') this.incoming = undefined;
       if (this.panel === 'reviewCopies' || this.panel === 'organizeCopies') this.copyBatch?.reset();
       this.panel = '';

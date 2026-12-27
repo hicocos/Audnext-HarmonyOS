@@ -3,6 +3,44 @@ import { Transport } from './Site';
 export const VERSION = '0.0.1';
 export const PROJECT = 'https://github.com/hicocos/Audnext-HarmonyOS';
 
+export interface UpdateSchedule {
+  attemptedAt?: number;
+  checkedAt?: number;
+  available?: string;
+  snoozed?: Record<string, number>;
+}
+
+const CHECK_INTERVAL = 6 * 60 * 60 * 1000;
+const REMINDER_INTERVAL = 24 * 60 * 60 * 1000;
+
+function recent(at: number | undefined, now: number, interval: number): boolean {
+  return at !== undefined && at > 0 && now >= at && now - at < interval;
+}
+
+export function checkDue(schedule: UpdateSchedule, now: number): boolean {
+  return !recent(schedule.attemptedAt, now, CHECK_INTERVAL) && !recent(schedule.checkedAt, now, CHECK_INTERVAL);
+}
+
+export function cachedRelease(schedule: UpdateSchedule, now: number): string {
+  const tag = schedule.available ?? '';
+  return recent(schedule.checkedAt, now, CHECK_INTERVAL) && newer(tag) ? tag : '';
+}
+
+export function canRemind(schedule: UpdateSchedule, tag: string, now: number): boolean {
+  return newer(tag) && !recent(schedule.snoozed?.[tag.replace(/^v/, '')], now, REMINDER_INTERVAL);
+}
+
+export function snooze(schedule: UpdateSchedule, tag: string, now: number): void {
+  if (!newer(tag)) return;
+  const keep: Record<string, number> = {};
+  const old = schedule.snoozed ?? {};
+  for (const name of Object.keys(old)) {
+    if (newer(name) && recent(old[name], now, REMINDER_INTERVAL)) keep[name] = old[name];
+  }
+  keep[tag.replace(/^v/, '')] = now;
+  schedule.snoozed = keep;
+}
+
 interface GithubRelease {
   tag_name: string;
   draft: boolean;

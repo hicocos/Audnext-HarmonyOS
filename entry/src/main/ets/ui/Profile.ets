@@ -92,7 +92,8 @@ export struct ProfilePage {
             navRow({ icon: $r('app.media.ic_notifications'), name: '消息中心', tap: () => r.go('messages'),
               detail: r.books?.inbox.unread ? r.books!.inbox.unread + ' 条未读' : '' })
             navRow({ icon: $r('app.media.ic_feedback'), name: '意见反馈', tap: () => r.go('feedback') })
-            navRow({ icon: $r('app.media.ic_info'), name: '关于 Audnext', tap: () => r.go('about'), detail: '0.0.1' })
+            navRow({ icon: $r('app.media.ic_info'), name: '关于 Audnext', tap: () => r.go('about'),
+              detail: r.release ? '新版本 ' + r.release : '0.0.1' })
           }.width('100%').padding(8).backgroundColor(r.p.card).borderRadius(21)
           logoutButton()
         }.width('100%').padding({ left: 19, right: 19, bottom: reach() })
