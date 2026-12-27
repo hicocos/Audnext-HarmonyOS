@@ -1,5 +1,9 @@
 import { importCertificate } from '../platform/Certificates';
-import { CertificateError } from '../platform/Network';
+import { CertificateError, randomId } from '../platform/Network';
+import { Cancellation } from '../core/Cancel';
+import { cost, expiredBalance, Renewal, renewExpired, Wallet } from '../core/Account';
+import { ConfirmSheet, ReaderSheet } from './Drawer';
+import { failure, loading, navRow } from './Common';
 import { EmailCode } from './EmailCode';
 import { Profile, Site, ownerKey } from '../core/Models';
 import { ApiError, CaptchaProof, explain, originOf, PublicSite } from '../core/Site';
@@ -41,6 +45,14 @@ export struct Login {
   @Local form: AccountForm = new AccountForm();
   @Local emailCode: string = '';
   @Local cooldown: number = 0;
+  @Local expired: boolean = false;
+  @Local renewing: boolean = false;
+  @Local wallet?: Wallet;
+  @Local quote?: Renewal;
+  @Local renewIssue: string = '';
+  private orderKey = '';
+  private probe?: Cancellation;
+  private visible = false;
   private target?: PublicSite;
   private timer: number = -1;
   private connectedOn = '';
@@ -67,14 +79,20 @@ export struct Login {
   }
 
   aboutToAppear(): void {
+    this.visible = true;
     r.readLogins();
     if (this.reconnect && this.address && this.name) {
       r.reconnectProfile = false;
       this.connect();
     }
     r.loginBack = (): boolean => {
+      if (this.probe) {
+        this.probe.cancel();
+        return true;
+      }
       if (this.working) return true;
       if (this.captcha) this.captcha = '';
+      else if (this.renewing) this.closeRenewal();
       else if (this.mode !== 'login') this.reset('login');
       else if (this.site) this.changeSite();
       else return false;
@@ -83,6 +101,8 @@ export struct Login {
   }
 
   aboutToDisappear(): void {
+    this.visible = false;
+    this.probe?.cancel();
     clearInterval(this.timer);
     this.password = '';
     this.form = new AccountForm();
@@ -90,6 +110,12 @@ export struct Login {
   }
 
   private reset(mode: string): void {
+    this.expired = false;
+    this.renewing = false;
+    this.quote = undefined;
+    this.wallet = undefined;
+    this.renewIssue = '';
+    this.orderKey = '';
     this.error = '';
     this.mode = mode;
     this.password = '';
@@ -106,6 +132,7 @@ export struct Login {
   }
 
   private changeSite(): void {
+    this.probe?.cancel();
     this.reconnect = false;
     this.reset('login');
     this.site = undefined;
@@ -128,7 +155,7 @@ export struct Login {
       const origin = originOf(this.address);
       if (localHttp(origin)) return;
       const pem = await importCertificate(context);
-      if (pem && this.address && originOf(this.address) === origin && r.context === context) {
+      if (this.visible && pem && this.address && originOf(this.address) === origin && r.context === context) {
         this.ca = pem;
         this.error = '';
       }
@@ -141,31 +168,45 @@ export struct Login {
   }
 
   private async connect(): Promise<void> {
-    if (this.working) return;
+    if (this.working || !this.visible || r.busy || r.profile) return;
+    const probe = new Cancellation();
+    this.probe = probe;
+    const input = this.address;
+    const ca = this.ca;
     this.working = true;
     this.error = '';
     r.loginError = '';
     try {
       const address = originOf(this.address);
       this.getUIContext().getFocusController().clearFocus();
-      if (r.askLocal(address, () => this.connect())) return;
-      const target = r.publicSite(address, this.ca || undefined);
-      const site = await target.site();
-      this.connectedOn = r.localCandidate;
+      if (r.askLocal(address, () => {
+        if (this.address === input && this.ca === ca) this.connect();
+      })) return;
+      const route = r.localCandidate;
+      const target = r.publicSite(address, ca || undefined);
+      const site = await target.site(probe);
+      if (probe.stopped || !this.visible || this.address !== input || this.ca !== ca || r.profile) return;
+      if (localHttp(address) && (!route || route !== r.localCandidate)) {
+        throw new Error('网络已变化，请重新确认局域网连接');
+      }
+      this.connectedOn = route;
       this.address = address;
       this.target = target;
       this.site = site;
     } catch (e) {
+      if (probe.stopped || !this.visible || this.address !== input || this.ca !== ca) return;
       this.error = explain(e as Error);
       if (e instanceof CertificateError) this.showCA = true;
       if (!this.address.trim()) this.getUIContext().getFocusController().requestFocus('origin');
     } finally {
+      this.probe = undefined;
       this.working = false;
     }
   }
 
   private async send(mode: string, proof?: CaptchaProof): Promise<void> {
-    if (this.working || !this.site || !this.target) return;
+    if (this.working || !this.visible || !this.site || !this.target || this.target.origin !== this.address) return;
+    const target = this.target;
     if (localHttp(this.address) && (this.network !== this.connectedOn || r.askLocal(this.address, () => this.connect()))) {
       this.changeSite();
       this.error = '网络已变化，请重新确认局域网连接';
@@ -176,7 +217,19 @@ export struct Login {
     this.reveal = false;
     this.getUIContext().getFocusController().clearFocus();
     try {
-      if (mode === 'login') {
+      if (mode === 'points' || mode === 'extend') {
+        this.renewIssue = '';
+        if (mode === 'points') {
+          const wallet = await expiredBalance(target, this.name, this.password, proof);
+          if (this.visible && this.target === target) this.wallet = wallet;
+        } else if (this.wallet && this.quote) {
+          await renewExpired(target, this.name, this.password, this.wallet, this.quote, this.orderKey, proof);
+          if (!this.visible || this.target !== target) return;
+          this.reset('login');
+          r.message('会员已续期，请重新登录');
+        }
+      } else if (mode === 'login') {
+        this.expired = false;
         await r.login(this.site, this.address, this.name, this.password, this.binding ? this.code : undefined,
           proof, this.replace, this.ca || undefined);
         this.password = '';
@@ -184,7 +237,8 @@ export struct Login {
         this.form.name = this.name;
         this.form.emailCode = this.emailCode;
         this.form.password = this.password;
-        await submitAccount(this.target, this.site, mode, this.form, proof);
+        await submitAccount(target, this.site, mode, this.form, proof);
+        if (!this.visible || this.target !== target) return;
         if (mode === 'registration_code') {
           this.emailCode = '';
           r.message('验证码已发送，请检查邮箱');
@@ -200,13 +254,28 @@ export struct Login {
         }
       }
     } catch (e) {
+      if (!this.visible || this.target !== target) return;
+      if (this.renewing) {
+        if (e instanceof ApiError && e.code === 'GEETEST_REQUIRED') this.captcha = mode;
+        else {
+          this.renewIssue = explain(e as Error);
+          this.quote = undefined;
+        }
+        return;
+      }
       this.error = explain(e as Error);
       if (e instanceof ApiError) {
         if (e.code === 'GEETEST_REQUIRED') {
           this.error = '';
           this.captcha = mode;
         } else if (mode === 'login') {
-          if (e.code === 'TELEGRAM_BINDING_REQUIRED' && e.status === 403) {
+          this.expired = e.code === 'MEMBERSHIP_EXPIRED';
+          this.conflict = e.code === 'STATE_CONFLICT';
+          if (this.expired) {
+            this.error = '会员已到期，可尝试积分续期或联系管理员。';
+            this.binding = false;
+            this.code = '';
+          } else if (e.code === 'TELEGRAM_BINDING_REQUIRED' && e.status === 403) {
             this.binding = true;
             this.error = '';
           } else if (e.code === 'TELEGRAM_ALREADY_BOUND' || e.status === 401) {
@@ -222,6 +291,64 @@ export struct Login {
       }
     } finally {
       this.working = false;
+    }
+  }
+
+  private closeRenewal(): void {
+    if (this.working) return;
+    if (this.quote) {
+      this.quote = undefined;
+      return;
+    }
+    this.renewing = false;
+    this.renewIssue = '';
+    this.wallet = undefined;
+  }
+
+  private choosePlan(days: number): void {
+    if (this.working || !this.wallet?.enabled) return;
+    const points = cost(this.wallet, days);
+    if (points > this.wallet.balance) {
+      this.renewIssue = '积分不足，请联系管理员。';
+      return;
+    }
+    if (!this.orderKey) this.orderKey = randomId();
+    this.renewIssue = '';
+    this.quote = { days, max_points: points };
+  }
+
+  @Builder
+  renewal() {
+    if (this.quote) {
+      ConfirmSheet({ title: '确认积分续期', label: '确认续期', danger: false, busy: this.working,
+        description: '将从「' + this.name.trim() + '」扣除最多 ' + this.quote.max_points + ' 积分，延长 ' +
+          this.quote.days + ' 天会员有效期。', dismiss: () => this.closeRenewal(), confirm: () => this.send('extend') })
+    } else {
+      ReaderSheet({ title: '积分续期', dismiss: () => this.closeRenewal() }) {
+        if (this.working) {
+          loading({ label: '正在读取积分' })
+        } else if (this.wallet) {
+          Column({ space: 9 }) {
+            Text('可用积分  ' + this.wallet.balance + ' 分').fontSize(18).fontWeight(600).fontColor(r.p.ink)
+            caption({ text: this.name.trim() + ' · ' + this.address, color: r.p.muted })
+            if (this.renewIssue) { Text(this.renewIssue).fontSize(15).fontColor(r.p.danger) }
+            if (this.wallet.membership_status !== 'expired' && this.wallet.membership_status !== 'grace') {
+              caption({ text: '当前会员状态已更新，请返回重新登录。', color: r.p.primary })
+            } else if (this.wallet.enabled) {
+              ForEach([7, 30, 365], (days: number) => {
+                navRow({ icon: $r('app.media.ic_event_available'), name: '续期 ' + days + ' 天',
+                  detail: cost(this.wallet!, days) + ' 积分', tap: () => this.choosePlan(days) })
+              }, (days: number) => String(days))
+            } else {
+              caption({ text: '站点尚未开启积分续期，请联系管理员。', color: r.p.muted })
+            }
+          }.width('100%').alignItems(HorizontalAlign.Start)
+        } else if (this.renewIssue) {
+          failure({ message: this.renewIssue, retry: () => this.send('points') })
+        } else {
+          this.link('查看积分', () => this.send('points'))
+        }
+      }
     }
   }
 
@@ -254,12 +381,19 @@ export struct Login {
   }
 
   private async scan(): Promise<void> {
+    if (this.working || r.busy || this.site) return;
+    this.working = true;
     try {
-      this.addressChanged(await r.scan());
+      const address = await r.scan();
+      if (!this.visible || r.profile || this.site) return;
+      this.addressChanged(address);
+      r.loginError = '';
       this.error = '';
     } catch (e) {
-      if ((e as Error).message?.includes('cancel')) return;
+      if (!this.visible || (e as Error).message?.includes('cancel')) return;
       this.error = explain(e as Error);
+    } finally {
+      this.working = false;
     }
   }
 
@@ -335,6 +469,8 @@ export struct Login {
     Column({ space: 12 }) {
       this.field({ label: '用户名', value: this.name, icon: $r('app.media.ic_person'), update: (value: string) => {
         this.name = value;
+        this.expired = false;
+        this.orderKey = '';
         this.code = '';
         this.binding = false;
         this.conflict = false;
@@ -362,7 +498,7 @@ export struct Login {
           update: (v: string) => { this.form.recovery = v; }, kind: 'secret', limit: 43 })
       }
       this.field({ label: this.mode === 'recover' ? '新密码' : '密码', value: this.password, icon: $r('app.media.ic_key'),
-        update: (v: string) => { this.password = v; }, kind: 'password', limit: 512 })
+        update: (v: string) => { this.password = v; this.expired = false; }, kind: 'password', limit: 512 })
       if (this.mode !== 'login') {
         this.field({ label: '确认密码', value: this.form.confirmation, icon: $r('app.media.ic_lock'),
           update: (v: string) => { this.form.confirmation = v; }, kind: 'secret', limit: 512 })
@@ -431,7 +567,8 @@ export struct Login {
           }, size: 20 })
         }.width('100%').constraintSize({ minHeight: 56 })
       }, (profile: Profile) => ownerKey(profile))
-    }.alignItems(HorizontalAlign.Start).width('100%').padding(12).attributeModifier(new Glass(r.p, 22))
+    }.alignItems(HorizontalAlign.Start).width('100%').padding(12).enabled(!this.working && !r.busy)
+      .attributeModifier(new Glass(r.p, 22))
       .margin({ top: 20 })
   }
 
@@ -475,14 +612,24 @@ export struct Login {
     } else if (this.site) {
       Row() {
         if (this.mode === 'login') {
-          if (this.site.registration && this.site.registration !== 'closed') {
+          if (!this.site.maintenance && (this.site.registration === 'invite' || this.site.registration === 'open')) {
             this.link('注册账号', () => this.reset('join'))
+          }
+          if (this.expired) {
+            this.link('积分续期', () => {
+              this.renewing = true;
+              this.error = '';
+              this.send('points');
+            })
           }
           this.link('重设密码', () => this.reset('recover'))
         } else {
           this.link('返回登录', () => this.reset('login'))
         }
       }.width('100%').margin({ top: 7 })
+      if (this.site.web_playback === false) {
+        caption({ text: '本站未开放在线播放。', color: r.p.muted })
+      }
     }
   }
 
@@ -571,8 +718,9 @@ export struct Login {
     Stack() {
       if (r.p.clear) { this.harbor() }
       else { this.classic() }
+      if (this.renewing) { this.renewal() }
       if (this.captcha && this.target) {
-        Verification({ api: this.target, scene: this.captcha, cancel: () => { this.captcha = ''; },
+        Verification({ api: this.target, scene: this.renewing ? 'login' : this.captcha, cancel: () => { this.captcha = ''; },
           accepted: (proof: CaptchaProof) => {
             const mode = this.captcha;
             this.captcha = '';

@@ -324,8 +324,8 @@ export class PublicSite {
     return site;
   }
 
-  async submit<T>(path: string, body: string): Promise<T> {
-    const response = await this.request(path, 'POST', { body });
+  async submit<T>(path: string, body: string, key?: string): Promise<T> {
+    const response = await this.request(path, 'POST', { body, key });
     return parse<T>(this.transport.decode(response.data) || '{}');
   }
 

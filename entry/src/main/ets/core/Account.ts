@@ -1,5 +1,5 @@
 import { Book } from './Models';
-import { Client, parse, safeId } from './Site';
+import { CaptchaProof, Client, parse, PublicSite, safeId } from './Site';
 import { Feedback, Message, Notice, params } from './Library';
 
 export interface SecurityEvent {
@@ -101,12 +101,54 @@ export interface Wallet {
 
 export function cost(wallet: Wallet, days: number): number {
   const r = wallet.rewards;
+  if (!r || !Number.isSafeInteger(wallet.points_per_day) || wallet.points_per_day <= 0) {
+    throw new Error('站点的积分续期规则无效');
+  }
   const discount = days === 7 ? r.week_discount : days === 30 ? r.month_discount : days === 365 ? r.year_discount : 0;
   const total = wallet.points_per_day * days * (100 - (discount ?? 0));
-  if (![7, 30, 365].includes(days) || !Number.isSafeInteger(total) || total < 0 || discount < 0 || discount > 100) {
+  if (![7, 30, 365].includes(days) || !Number.isSafeInteger(total) || total <= 0 || !Number.isInteger(discount ?? 0) || discount < 0 || discount >= 100) {
     throw new Error('站点的积分续期规则无效');
   }
   return Math.ceil(total / 100);
+}
+
+export interface Renewal {
+  days: number;
+  max_points: number;
+}
+
+interface RenewalReceipt {
+  idempotency_key: string;
+  kind: string;
+  delta: number;
+  days: number;
+  membership_expires_at: string;
+}
+
+export async function expiredBalance(api: PublicSite, name: string, password: string,
+  proof?: CaptchaProof): Promise<Wallet> {
+  const wallet = await api.submit<Wallet>('auth/membership-points',
+    JSON.stringify({ username: name.trim(), password, geetest: proof }));
+  if (typeof wallet?.enabled !== 'boolean' || !Number.isSafeInteger(wallet.balance) || wallet.balance < 0) {
+    throw new Error('站点返回的积分信息无效');
+  }
+  if (wallet.enabled) {
+    for (const days of [7, 30, 365]) cost(wallet, days);
+  }
+  return wallet;
+}
+
+export async function renewExpired(api: PublicSite, name: string, password: string, wallet: Wallet, quote: Renewal,
+  key: string, proof?: CaptchaProof): Promise<void> {
+  if (!key || !wallet.enabled || wallet.membership_status === 'permanent' || quote.max_points !== cost(wallet, quote.days) ||
+    quote.max_points > wallet.balance) throw new Error('续期信息已变化，请重新查看积分');
+  const body = JSON.stringify({ username: name.trim(), password, days: quote.days, max_points: quote.max_points, geetest: proof });
+  const receipt = await api.submit<RenewalReceipt>('auth/renew-membership', body, key);
+  if (receipt?.idempotency_key !== key || receipt.kind !== 'renew' || receipt.days !== quote.days ||
+    !Number.isSafeInteger(receipt.delta) || receipt.delta >= 0 || receipt.delta < -quote.max_points ||
+    !Number.isFinite(Date.parse(receipt.membership_expires_at))) {
+    throw new Error('未能核对续期结果，请重新登录查看会员状态');
+  }
 }
 
 export const categoryLabels = ['一般建议', '播放问题', '书籍资料', '其他异议'];

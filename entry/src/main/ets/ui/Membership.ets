@@ -154,7 +154,7 @@ export struct MembershipPage {
             description: '将从本账号扣除最多 ' + this.quote.max_points + ' 积分，延长 ' + this.quote.days + ' 天会员有效期。',
             confirm: () => this.confirm() })
         } else if (r.panel === 'checkin' && r.profile) {
-          Verification({ scene: 'checkin', api: r.publicSite(r.profile.origin), cancel: () => { r.panel = ''; },
+          Verification({ scene: 'checkin', api: r.publicSite(r.profile.origin, r.profile.localCA), cancel: () => { r.panel = ''; },
             accepted: (proof: CaptchaProof) => { r.panel = ''; this.claim('checkin', proof); } })
         }
       }

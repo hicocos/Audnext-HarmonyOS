@@ -41,3 +41,19 @@ test('six-cell email input normalises pasted digits and replaces a partial code'
   assert.equal(pasteEmailCode('012345',1,3,'９８'),'098345')
   assert.equal(pasteEmailCode('012345',2,2,'9'),'012345')
 })
+
+test('expired accounts query balance without a session and bind confirmation to the quoted price and receipt', async () => {
+  const {expiredBalance,renewExpired} = require('../.cache/tests/Account')
+  const {publicSite,requests} = fixture((req,path) => path === 'auth/membership-points'
+    ? response({enabled:true,balance:100,points_per_day:3,rewards:{week_discount:10},membership_status:'expired'})
+    : response({idempotency_key:'order',kind:'renew',days:7,delta:-19,membership_expires_at:'2030-01-01T00:00:00Z'}))
+  const wallet = await expiredBalance(publicSite,' user ','secret')
+  const quote = {days:7,max_points:19}
+  await assert.rejects(renewExpired(publicSite,'user','secret',wallet,{...quote,max_points:20},'order'),/信息已变化/)
+  assert.equal(requests.length,1)
+  await renewExpired(publicSite,'user','secret',wallet,quote,'order')
+  assert.equal(requests[1].headers['Idempotency-Key'],'order')
+  assert.equal(requests[1].headers.Cookie,undefined)
+  assert.deepEqual(JSON.parse(requests[1].body),{username:'user',password:'secret',days:7,max_points:19})
+  await assert.rejects(renewExpired(publicSite,'user','secret',wallet,quote,'another'),/核对续期/)
+})
