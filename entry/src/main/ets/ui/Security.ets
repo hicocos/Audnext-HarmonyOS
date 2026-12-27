@@ -354,6 +354,7 @@ export struct ExportPage {
           if (!delay) continue;
           throw new Error('导出任务已更新，请刷新查看最新一卷');
         }
+        if (this.status?.export_id !== value.export_id) this.receipt = '';
         this.status = value;
         if (value.state !== 'queued') return;
         this.task = '服务器正在准备记录';
@@ -375,7 +376,8 @@ export struct ExportPage {
       if (!this.alive || r.client !== client) return;
       this.task = '请选择本机保存位置';
       const saved = await exportText(r.context, 'Audnext-记录-' + status.page_number + '.json', text,
-        () => r.client === client && this.alive && exportId(status) === id);
+        () => r.client === client && this.alive && this.status === status &&
+          r.routes[r.routes.length - 1]?.key === this.route.key && exportId(status) === id);
       if (saved) this.receipt = '已保存第 ' + status.page_number + ' 卷\n' + summary;
     } catch (e) { this.issue = explain(e as Error); }
     finally { this.task = ''; }
@@ -392,7 +394,7 @@ export struct ExportPage {
           Column({ space: 12 }) {
             Column({ space: 9 }) {
               Text('进度、书签和收听历史').fontSize(18).fontWeight(600).fontColor(r.p.ink)
-              Text('由站点生成 JSON 文件。请先确认进度同步完成。导出文件包含个人记录，请妥善保管。')
+              Text('站点只导出已同步的记录。JSON 文件可能包含明文笔记，请妥善保管。')
                 .fontSize(15).fontColor(r.p.muted).lineHeight(22)
               link({ label: '检查进度同步', tap: () => r.go('sync') })
             }.width('100%').padding(17).alignItems(HorizontalAlign.Start).attributeModifier(new Glass(r.p, 21))
@@ -407,7 +409,10 @@ export struct ExportPage {
                   Button('保存到本机').height(48).width('100%').backgroundColor(r.p.primary)
                     .fontColor(r.p.onPrimary).onClick(() => this.save())
                   if (this.status.has_more) {
+                    caption({ text: '还有下一卷，请先保存本卷。', color: r.p.muted })
                     link({ label: '生成下一卷', tap: () => { r.panel = 'nextExport'; } })
+                  } else {
+                    caption({ text: '这是本次导出的最后一卷。', color: r.p.muted })
                   }
                 }.width('100%').padding(15).alignItems(HorizontalAlign.Start).backgroundColor(r.p.card).borderRadius(20)
               } else if (this.status.state === 'queued') {
@@ -423,8 +428,9 @@ export struct ExportPage {
         }.width('100%').layoutWeight(1).align(Alignment.Top)
       }.width('100%').height('100%')
       if ((r.panel === 'nextExport' || r.panel === 'createExport') && this.route.key === r.routes[r.routes.length - 1]?.key) {
-        ConfirmSheet({ title: r.panel === 'nextExport' ? '生成下一卷' : '申请导出', danger: false,
-          description: '若当前已有可用的导出卷，请先保存。继续后站点将生成新的导出卷。', label: '继续',
+        ConfirmSheet({ title: r.panel === 'nextExport' ? '已保存本卷？' : '申请导出', danger: false,
+          description: '站点只保留最近两卷。若已有可用的导出卷，请先保存。继续后站点将生成新的导出卷。',
+          label: r.panel === 'nextExport' ? '已保存，继续' : '继续',
           confirm: () => {
             const next = r.panel === 'nextExport';
             r.panel = '';

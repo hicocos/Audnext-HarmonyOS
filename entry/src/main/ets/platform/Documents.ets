@@ -16,12 +16,19 @@ export async function exportFile(context: common.UIAbilityContext, filename: str
   const file = await fs.open(locations[0], fs.OpenMode.WRITE_ONLY | fs.OpenMode.TRUNC);
   try {
     let at = 0;
-    while (at < data.byteLength) {
-      const length = await fs.write(file.fd, data.slice(at, at + 262144));
-      if (!length) throw new Error('写入未完成，请检查存储空间');
-      at += length;
+    let complete = false;
+    try {
+      while (at < data.byteLength) {
+        if (!active()) return false;
+        const length = await fs.write(file.fd, data.slice(at, at + 262144));
+        if (!length) throw new Error('写入未完成，请检查存储空间');
+        at += length;
+      }
+      complete = active();
+      return complete;
+    } finally {
+      if (!complete) await fs.truncate(file.fd, 0).catch(() => {});
     }
-    return true;
   } finally {
     await fs.close(file);
   }

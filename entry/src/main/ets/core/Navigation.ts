@@ -22,7 +22,7 @@ export type PanelName = '' | 'addItems' | 'appearance' | 'albumMenu' | 'art' | '
   'changelog' | 'chapters' | 'checkin' | 'clearExpired' | 'clearCovers' | 'clearSubtitles' | 'compareMark' | 'conflict' |
   'createExport' | 'createList' | 'download' | 'downloadSort' | 'editList' | 'events' | 'filters' | 'goal' |
   'help' | 'hideEvent' | 'hideFeedback' | 'homeActions' | 'library' | 'licenses' | 'listPicker' | 'logout' |
-  'mark' | 'markFilter' | 'more' | 'nextExport' | 'notice' | 'otherDevices' | 'password' | 'privacy' |
+  'mark' | 'markFilter' | 'exportNotes' | 'more' | 'nextExport' | 'notice' | 'otherDevices' | 'password' | 'privacy' |
   'reminder' | 'removeAvatar' | 'removeCopy' | 'removeEmail' | 'removeNotice' | 'removeProfile' |
   'removeText' | 'renew' | 'repeat' | 'revoke' | 'sentence' | 'share' | 'siteCode' | 'siteHelp' | 'skip' |
   'sound' | 'source' | 'speed' | 'syncStyle' | 'systemSource' | 'systemSpeed' | 'textOptions' | 'timer' | 'tuneText' |

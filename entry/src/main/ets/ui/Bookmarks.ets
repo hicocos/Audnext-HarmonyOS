@@ -4,9 +4,10 @@ import { bookmarkText, clock } from '../core/Timeline';
 import { ApiError, NetworkError, safeId } from '../core/Site';
 import { Books } from '../model/Books';
 import { r, Route } from '../model/Reader';
-import { exportText } from '../platform/Documents';
+import { MarkGroup, noteGroups, noteOrder } from '../core/Excerpts';
+import { NoteExport } from './NoteExport';
 import { action, caption, glyph } from './Theme';
-import { backTitle, hint, link, navRow, reach } from './Common';
+import { backTitle, hint, link, navRow, reach, switchRow } from './Common';
 import { ConfirmSheet, option, ReaderSheet } from './Drawer';
 
 @ComponentV2
@@ -39,9 +40,10 @@ export struct NoteEditor {
         Text(this.book.title).width('100%').fontColor(r.p.ink).fontSize(16).fontWeight(600).maxLines(2)
         Text(bookmarkText('', this.point, this.book.title, this.book.timeline)).width('100%').fontColor(r.p.muted)
           .fontSize(14).margin({ top: 6, bottom: 12 }).maxLines(2)
-        TextArea({ text: this.draft, placeholder: '写下想记住的内容' }).height(140).maxLength(2048)
+        TextArea({ text: this.draft, placeholder: '记下此刻的想法…' }).height(140).maxLength(2048)
           .fontColor(r.p.ink).placeholderColor(r.p.muted).backgroundColor(r.p.light).fontSize(16)
           .caretColor(r.p.primary).borderRadius(17).onChange((v: string) => { this.draft = v; })
+        Text('将作为书签备注同步到当前账号。').fontColor(r.p.muted).fontSize(13).width('100%').margin({ top: 8 })
         Row() {
           if (this.original) { link({ label: '删除书签', color: r.p.danger, tap: () => { this.deleting = true; } }) }
           Blank()
@@ -63,6 +65,7 @@ export struct BookmarksPage {
   @Local query: string = '';
   @Local byBook: boolean = false;
   @Local filter: string = '';
+  @Local pending: boolean = false;
   @Local shown: number = 40;
   @Local compare?: Comparison;
   @Local open: Set<string> = new Set();
@@ -81,21 +84,29 @@ export struct BookmarksPage {
   get filtered(): Note[] {
     const text = this.query.toLowerCase().trim();
     const filter = this.filter;
+    const pending = this.pending;
     const list = this.all.filter((n: Note) => {
-      if (filter === '@pending' && !dirty(n)) return false;
-      if (filter && filter !== '@pending' && n.item.item_id !== filter) return false;
+      if (pending && !dirty(n) && !n.issue) return false;
+      if (filter && n.item.item_id !== filter) return false;
       return !text || [n.item.title, n.chapter ?? '', n.desired ?? ''].join(' ').toLowerCase().includes(text);
     });
-    if (this.byBook) list.sort((a: Note, b: Note) => a.item.title.localeCompare(b.item.title) ||
-      a.position.book_ms - b.position.book_ms);
+    if (this.byBook) list.sort(noteOrder);
     return list;
   }
 
   @Computed
-  get titles(): Book[] {
-    const map = new Map<string, Book>();
-    for (const entry of this.all) map.set(entry.item.item_id, entry.item);
-    return Array.from(map.values());
+  get titles(): MarkGroup[] {
+    return noteGroups(this.all, r.audio.book?.item_id ?? '');
+  }
+
+  @Computed
+  get printable(): Note[] { return this.filtered.filter((note: Note) => note.desired !== null); }
+
+  private clearScope(clearText: boolean): void {
+    this.pending = false;
+    this.filter = '';
+    this.shown = 40;
+    if (clearText) this.query = '';
   }
 
   private async play(note: Note): Promise<void> {
@@ -118,19 +129,6 @@ export struct BookmarksPage {
     r.play(value, note.position.book_ms);
   }
 
-  private async exportNotes(): Promise<void> {
-    if (!r.context) return;
-    const rows = this.filtered.filter((n: Note) => n.desired !== null);
-    if (!rows.length) {
-      r.message('没有可导出的笔记');
-      return;
-    }
-    const text = rows.map((n: Note) => '《' + n.item.title + '》  ' + clock(n.position.book_ms) +
-      (n.chapter ? '  ' + n.chapter : '') + '\n' + n.desired).join('\n\n');
-    const saved = await exportText(r.context, 'Audnext 书签.txt', text, () => r.books === this.data);
-    if (saved && r.books === this.data) r.message('已导出 ' + rows.length + ' 条书签');
-  }
-
   private async process(note: Note): Promise<void> {
     if (this.busy) return;
     this.busy = true;
@@ -149,7 +147,10 @@ export struct BookmarksPage {
     this.busy = true;
     try {
       await this.data.notes.resolve(this.compare, choice);
-      if (r.books === this.data && r.panel === 'compareMark') r.panel = '';
+      if (r.books === this.data && r.panel === 'compareMark') {
+        r.panel = '';
+        r.message('已处理书签差异');
+      }
       await this.data.notes.flush();
     } finally {
       this.busy = false;
@@ -165,11 +166,13 @@ export struct BookmarksPage {
   @Builder
   filters() {
     ReaderSheet({ title: '筛选书签' }) {
-      option({ text: '全部书籍', selected: !this.filter, choose: () => this.choose('') })
-      option({ text: '仅显示待处理', selected: this.filter === '@pending', choose: () => this.choose('@pending') })
-      ForEach(this.titles, (b: Book) => {
-        option({ text: b.title, selected: this.filter === b.item_id, choose: () => this.choose(b.item_id) })
-      }, (b: Book) => b.item_id)
+      switchRow({ title: '只看待处理', checked: this.pending, note: '包含待同步和需要确认的书签',
+        toggle: (value: boolean) => { this.pending = value; this.shown = 40; } })
+      option({ text: '全部书籍', detail: this.all.length + ' 条', selected: !this.filter, choose: () => this.choose('') })
+      ForEach(this.titles, (b: MarkGroup) => {
+        option({ text: b.title, selected: this.filter === b.id, choose: () => this.choose(b.id),
+          detail: (r.audio.book?.item_id === b.id ? '当前播放器中的书 · ' : '') + b.count + ' 条' })
+      }, (b: MarkGroup) => b.id)
     }
   }
 
@@ -233,7 +236,10 @@ export struct BookmarksPage {
           backTitle({ title: '书签汇总' })
           action({ icon: this.byBook ? $r('app.media.ic_schedule') : $r('app.media.ic_library_books'),
             label: this.byBook ? '按最近修改排序' : '按书籍和时间排序', color: r.p.ink, tap: () => { this.byBook = !this.byBook; } })
-          action({ icon: $r('app.media.ic_download'), label: '导出笔记', color: r.p.ink, tap: () => r.run(() => this.exportNotes()) })
+          action({ icon: $r('app.media.ic_download'), label: '导出笔记', color: r.p.ink, tap: () => {
+            if (this.printable.length) r.panel = 'exportNotes';
+            else r.message('没有可导出的笔记');
+          } })
         }.width('100%').padding({ left: 6, right: 6 })
         Column() {
           Search({ value: this.query, placeholder: '搜索书名、章节或备注' }).height(47)
@@ -241,19 +247,33 @@ export struct BookmarksPage {
             .onChange((v: string) => { this.query = v.slice(0, 120); this.shown = 40; })
           Text('打开书籍可同步书签。').fontColor(r.p.muted).fontSize(14).margin({ top: 10 })
           Row({ space: 5 }) {
-            glyph({ icon: $r('app.media.ic_filter_list'), color: r.p.primary, size: 19 })
-            Text(this.filter === '@pending' ? '待处理' :
-              this.titles.find((b: Book) => b.item_id === this.filter)?.title ?? '全部书籍')
-              .fontSize(14).fontColor(r.p.primary).maxLines(1).constraintSize({ maxWidth: '65%' })
-            glyph({ icon: $r('app.media.ic_expand_more'), color: r.p.primary, size: 18 })
-            Blank()
+            Row({ space: 6 }) {
+              glyph({ icon: $r('app.media.ic_filter_list'), color: r.p.primary, size: 19 })
+              Text(this.titles.find((b: MarkGroup) => b.id === this.filter)?.title ?? (this.filter ? '已选书籍' : '全部书籍'))
+                .fontSize(14).fontColor(r.p.primary).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+                .constraintSize({ maxWidth: '70%' })
+              glyph({ icon: $r('app.media.ic_expand_more'), color: r.p.primary, size: 18 })
+            }.layoutWeight(1).height(46).accessibilityGroup(true).onClick(() => { r.panel = 'markFilter'; })
+            if (this.pending) { caption({ text: '待处理', color: r.p.orange, size: 13 }) }
+            if (this.filter || this.pending) {
+              action({ icon: $r('app.media.ic_close'), color: r.p.muted, label: '清除筛选', tap: () => this.clearScope(false) })
+            }
             caption({ text: this.filtered.length + ' 条', color: r.p.muted })
-          }.width('100%').height(46).accessibilityGroup(true).onClick(() => { r.panel = 'markFilter'; })
+          }.width('100%').height(46)
           List({ space: 9 }) {
             if (this.filtered.length) {
               ListItem() { caption({ text: this.byBook ? '按书籍和位置' : '最近修改在前', color: r.p.muted, size: 13 }) }
             } else {
-              ListItem() { hint({ title: this.filter || this.query ? '没有匹配的书签' : '还没有书签', icon: $r('app.media.ic_bookmarks') }) }
+              ListItem() {
+                Column() {
+                  if (this.filter || this.query || this.pending) {
+                    hint({ title: '没有匹配的书签', icon: $r('app.media.ic_bookmarks') })
+                    link({ label: '清除筛选和关键词', tap: () => this.clearScope(true) })
+                  } else {
+                    hint({ title: '还没有书签', message: '在播放器里点书签，记下想重听的位置。', icon: $r('app.media.ic_bookmarks') })
+                  }
+                }.width('100%')
+              }
             }
             ForEach(this.filtered.slice(0, this.shown), (n: Note) => {
               ListItem() { this.card(n) }
@@ -267,6 +287,7 @@ export struct BookmarksPage {
       if (r.routes[r.routes.length - 1]?.key === this.route.key) {
         if (r.panel === 'markFilter') { this.filters() }
         else if (r.panel === 'compareMark') { this.difference() }
+        else if (r.panel === 'exportNotes') { NoteExport({ data: this.data, notes: this.printable }) }
       }
     }.width('100%').height('100%')
   }
