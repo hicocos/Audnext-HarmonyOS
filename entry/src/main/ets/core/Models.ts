@@ -34,6 +34,7 @@ export interface Site {
   telegram_bot?: string;
   geetest?: CaptchaConfig;
   recent_item_sort?: boolean;
+  presence_state?: boolean;
   track_favorites?: boolean;
   collection_tracks?: boolean;
   site_messages?: boolean;

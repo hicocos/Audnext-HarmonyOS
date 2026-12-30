@@ -1,5 +1,12 @@
 # 更新日志
 
+## 0.0.3 · 2026-12-30
+
+[下载 0.0.3](https://github.com/hicocos/Audnext-HarmonyOS/releases/tag/0.0.3) · [签名与安装](docs/build.md)
+
+- 支持站点的「当前在线」和「正在收听」统计。前台浏览时计入在线，实际播放时计入收听。锁屏、切换到其他应用后继续播放也能识别。
+- 暂停、停止或退到后台时更新状态。断网期间不保存在线状态，恢复后只上报当前状态。旧站点保持原有行为。
+
 ## 0.0.2 · 2026-12-28
 
 [下载 0.0.2](https://github.com/hicocos/Audnext-HarmonyOS/releases/tag/0.0.2) · [界面预览](docs/screens.md) · [安卓更新日志和界面设计的 95 条对照](docs/android-parity.md)

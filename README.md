@@ -2,7 +2,7 @@
 <h1 align="center">Audnext for HarmonyOS</h1>
 <p align="center">连接自己的 Audnext 站点，在鸿蒙手机和平板上接着听。</p>
 <p align="center">
-  <a href="https://github.com/hicocos/Audnext-HarmonyOS/releases/tag/0.0.2">下载 0.0.2</a> ·
+  <a href="https://github.com/hicocos/Audnext-HarmonyOS/releases/tag/0.0.3">下载 0.0.3</a> ·
   <a href="docs/build.md">构建与签名</a> ·
   <a href="CHANGELOG.md">更新日志</a> ·
   <a href="docs/android-parity.md">安卓逐条对照</a> ·
@@ -14,7 +14,7 @@
 
 <p align="center">使用虚构书库的 ArkUI 原生预览。<a href="docs/screens.md">查看局域网登录、书架、跟读和折叠屏布局</a></p>
 
-> **0.0.2 适用于 HarmonyOS NEXT 5.0 及以上系统。** 发行页提供源码和未签名的 Release HAP。普通手机不能直接安装未签名文件。请按[构建与签名指南](docs/build.md)使用 DevEco Studio 为自己的设备签名。从 0.0.1 升级时，请保留原包名和签名，避免丢失本机数据。
+> **0.0.3 适用于 HarmonyOS NEXT 5.0 及以上系统。** 发行页提供源码和未签名的 Release HAP。普通手机不能直接安装未签名文件。请按[构建与签名指南](docs/build.md)使用 DevEco Studio 为自己的设备签名。从 0.0.1 或 0.0.2 升级时，请保留原包名和签名，避免丢失本机数据。
 
 ## 连接站点
 

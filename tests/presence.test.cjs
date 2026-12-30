@@ -1,0 +1,32 @@
+const test = require('node:test')
+const assert = require('node:assert/strict')
+const { Presence } = require('../.cache/tests/Presence')
+const { fixture, response, origin } = require('./fixtures.cjs')
+
+test('only current activity goes to the site, independent of listening history', async () => {
+  const { client, requests } = fixture(async () => response(undefined, 204))
+  const reporter = new Presence(client)
+  reporter.update(false, true, true, 0)
+  reporter.update(true, false, false, 0)
+  assert.equal(requests.length, 0)
+  for (const t of [0, 500, 59999, 60000]) reporter.update(true, true, false, t)
+  reporter.update(true, true, true, 60100)
+  reporter.update(true, false, true, 60200)
+  reporter.update(true, false, true, 90100)
+  reporter.update(true, false, true, 90200)
+  reporter.update(true, false, false, 90300)
+  reporter.update(true, false, false, 300000)
+  reporter.update(false, true, true, 320000)
+  reporter.update(true, true, false, 330000)
+  await reporter.close(true)
+  assert.deepEqual(requests.map(r => new URL(r.url).searchParams.get('state')),
+    ['foreground', 'foreground', 'playing', 'background_playing', 'background_playing', 'idle', 'foreground', 'idle'])
+  for (const r of requests) {
+    assert.equal(r.method, 'PUT')
+    assert.equal(new URL(r.url).pathname, '/api/v1/me/presence')
+    assert.equal(new URL(r.url).searchParams.get('client'), 'harmonyos')
+    assert.equal(r.headers.Origin, origin)
+    assert.match(r.headers.Cookie, /-access=/)
+    assert.equal(r.body, undefined)
+  }
+})

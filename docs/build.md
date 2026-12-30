@@ -2,9 +2,9 @@
 
 ## 选择安装方式
 
-**0.0.2 的 HAP 未签名，无法直接安装到普通鸿蒙设备。** 推荐下载 [0.0.2 源码](https://github.com/hicocos/Audnext-HarmonyOS/archive/refs/tags/0.0.2.zip)，用 DevEco Studio 打开工程，为自己的设备配置调试签名后运行。
+**0.0.3 的 HAP 未签名，无法直接安装到普通鸿蒙设备。** 推荐下载 [0.0.3 源码](https://github.com/hicocos/Audnext-HarmonyOS/archive/refs/tags/0.0.3.zip)，用 DevEco Studio 打开工程，为自己的设备配置调试签名后运行。
 
-发布页的 `Audnext-HarmonyOS-0.0.2-unsigned.hap` 供核对构建产物或交给具备对应应用签名资格的开发者使用。校验文件只用于确认下载字节是否完整。设备仍会校验应用签名、包名和授权范围。
+发布页的 `Audnext-HarmonyOS-0.0.3-unsigned.hap` 供核对构建产物或交给具备对应应用签名资格的开发者使用。校验文件只用于确认下载字节是否完整。设备仍会校验应用签名、包名和授权范围。
 
 ## 用 DevEco Studio 在手机上运行
 
@@ -21,7 +21,7 @@
 
 ## 命令行构建
 
-0.0.2 使用官方 Linux x64 Command Line Tools 构建。下列版本来自实际构建环境，未使用桌面 IDE 完成签名。
+0.0.3 使用官方 Linux x64 Command Line Tools 构建。下列版本来自实际构建环境，未使用桌面 IDE 完成签名。
 
 | 组件 | 验证版本 |
 | --- | --- |
@@ -37,7 +37,7 @@
 下面以 Bash 为例。先设置 `JAVA_HOME`、`PATH` 和 `HARMONY_TOOLS`，最后一个变量指向解压后直接包含 `bin` 和 `sdk` 的目录。
 
 ```sh
-git clone --branch 0.0.2 --depth 1 https://github.com/hicocos/Audnext-HarmonyOS.git
+git clone --branch 0.0.3 --depth 1 https://github.com/hicocos/Audnext-HarmonyOS.git
 cd Audnext-HarmonyOS
 export DEVECO_SDK_HOME="$HARMONY_TOOLS/sdk"
 export PATH="$HARMONY_TOOLS/bin:$DEVECO_SDK_HOME/default/openharmony/toolchains:$JAVA_HOME/bin:$PATH"
@@ -70,11 +70,11 @@ python3 scripts/verify_hap.py --stage dist
 sha256sum --check SHA256SUMS
 ```
 
-macOS 可使用 `shasum -a 256 -c SHA256SUMS`。Windows PowerShell 可使用 `Get-FileHash -Algorithm SHA256 .\Audnext-HarmonyOS-0.0.2-unsigned.hap` 与校验文件中的值逐字比对。
+macOS 可使用 `shasum -a 256 -c SHA256SUMS`。Windows PowerShell 可使用 `Get-FileHash -Algorithm SHA256 .\Audnext-HarmonyOS-0.0.3-unsigned.hap` 与校验文件中的值逐字比对。
 
 ## 常见构建提示
 
-- 首次构建时 Hvigor 5.18.5 可能提示 `entry` 的 `0.0.2` 不符合其 OHPM 模块版本检查。此项目发布 HAP，无需把入口模块单独发布到 OHPM。发行包内的应用版本由 `AppScope/app.json5` 定义并通过成品脚本复核。
+- 首次构建时 Hvigor 5.18.5 可能提示 `entry` 的 `0.0.3` 不符合其 OHPM 模块版本检查。此项目发布 HAP，无需把入口模块单独发布到 OHPM。发行包内的应用版本由 `AppScope/app.json5` 定义并通过成品脚本复核。
 - 缺少 `signingConfig` 时，构建结果是未签名 HAP。真实安装需按上文配置签名。
 - 编译器可能提示部分设备缺少后台任务能力。应用在调用前检查系统能力，API 15 以上才订阅任务取消通知。
 - 为兼容 API 12，头像编码在这个系统版本保留旧版 `packing` 接口，API 13 以上使用 `packToData`。当前工程未启用 ArkTS 混淆。

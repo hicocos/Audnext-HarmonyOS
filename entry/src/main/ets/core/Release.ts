@@ -1,8 +1,8 @@
 import { Transport } from './Site';
 import { Cancellation } from './Cancel';
 
-export const VERSION = '0.0.2';
-export const BUILD_NUMBER = 2;
+export const VERSION = '0.0.3';
+export const BUILD_NUMBER = 3;
 export const PROJECT = 'https://github.com/hicocos/Audnext-HarmonyOS';
 
 export interface ReleaseAsset {

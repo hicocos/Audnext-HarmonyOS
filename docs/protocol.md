@@ -25,6 +25,7 @@
 
 | 操作 | 接口 | 关键行为 |
 | --- | --- | --- |
+| 在线状态 | `PUT /me/presence?client=harmonyos&state=…` | 仅在站点声明 `presence_state` 时发送。按前台、前台播放、后台播放或闲置更新。网络恢复后仅上报当前状态，状态不进入同步队列。 |
 | 站点检查 | `GET /site` | 读取维护、人机验证、同源播放与下载策略。按站点规则处理 `GEETEST_REQUIRED` |
 | 登录和身份 | `POST /auth/login`、`GET /me` | 同一站点、同一账号重登时复用未撤销的 `device_id`，避免重复占用设备名额 |
 | 登录前积分续期 | `POST /auth/membership-points`、`POST /auth/renew-membership` | 会员到期后按需查询。天数和最高扣分需由用户确认，续期请求带幂等键并核对回执 |

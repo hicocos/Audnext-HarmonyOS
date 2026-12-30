@@ -15,6 +15,7 @@ import { offlineTitles } from '../core/Orders';
 import { FavoriteState, TrackFavorites } from '../core/TrackFavorites';
 import { canDownload, DownloadGrant, permitted } from '../core/Library';
 import { Cancellation } from '../core/Cancel';
+import { Presence } from '../core/Presence';
 import { AudioFiles, networkType, networkLabel, unmetered } from '../platform/Storage';
 import { cachedRelease, canRemind, checkDue, latestRelease, ReleaseInfo, snooze, UpdateSchedule } from '../core/Release';
 import { common, ConfigurationConstant } from '@kit.AbilityKit';
@@ -167,6 +168,7 @@ export class Reader {
   @Trace closing: boolean = false;
   private identityRead = 0;
   private foreground: boolean = true;
+  private presence?: Presence;
   private lastAttempt = 0;
   private lastNetworkCheck = 0;
   private lifecycle = 0;
@@ -699,6 +701,7 @@ export class Reader {
     this.remember(profile);
     this.profile = profile;
     this.client = client;
+    this.presence = new Presence(client);
     this.readPrefs();
     this.reconnectProfile = false;
     this.loginOrigin = '';
@@ -812,6 +815,7 @@ export class Reader {
       }
       if (state.playing && !this.audio.playing) this.notifications(true);
       this.audio = state;
+      this.reportPresence();
       this.followTrack();
     };
     player.onMessage = (text: string) => {
@@ -866,6 +870,7 @@ export class Reader {
       await sync.flush();
     });
     this.run(() => books.start());
+    this.reportPresence();
     if (this.connected) this.refreshIdentity().catch(() => {});
     const shared = this.incoming;
     this.incoming = undefined;
@@ -1017,6 +1022,7 @@ export class Reader {
       this.profile = { origin: prior.origin, userId: prior.userId, deviceId: prior.deviceId,
         localCA: prior.localCA, account: prior.account, updated: prior.updated, site: current };
       this.books?.updateProfile(this.profile);
+      this.reportPresence();
       if (prior.site.track_favorites !== current.track_favorites) this.followTrack();
     }
     if (current.web_download === false || current.maintenance) this.clearGrants();
@@ -1074,6 +1080,8 @@ export class Reader {
   private async releaseAccount(logout: boolean, keepActive: boolean): Promise<void> {
     const client = this.client;
     if (client) client.onExpired = undefined;
+    const idle = this.presence?.close(!logout && this.connected);
+    this.presence = undefined;
     if (!keepActive) this.cards?.clear(client?.owner ?? '');
     this.skips?.close();
     this.skips = undefined;
@@ -1136,6 +1144,7 @@ export class Reader {
         }
       }
       try {
+        await idle;
         await client?.disconnect(logout);
       } catch (e) {
         this.loginError = explain(e as Error);
@@ -1185,6 +1194,7 @@ export class Reader {
 
   background(): void {
     this.foreground = false;
+    this.reportPresence();
     this.updateLight();
     if (this.panel === 'newRelease' && !this.savingUpdate) this.panel = '';
     this.sync?.flush().catch(() => {});
@@ -1280,6 +1290,12 @@ export class Reader {
     return this.destroying;
   }
 
+  private reportPresence(): void {
+    if (this.closing) return;
+    this.presence?.update(this.connected && this.profile?.site.presence_state === true, this.foreground,
+      this.audio.playing && !this.audio.loading && !this.audio.error);
+  }
+
   private pulse(): void {
     if (this.closing) return;
     const downloads = this.downloads;
@@ -1321,6 +1337,7 @@ export class Reader {
       }
     }
     this.player?.pulse();
+    this.reportPresence();
     if (this.audio.timerAt > 0) this.seconds = Math.max(0, Math.ceil((this.audio.timerAt - Date.now()) / 1000));
     if (this.foreground && this.connected && Date.now() > this.lastAttempt + 30000 && !this.audio.playing && this.sync) {
       this.lastAttempt = Date.now();
